@@ -47,7 +47,7 @@ from app.auth.authorize import authorize_session
 from app.auth.db import initialise_sentinel_database, revoke_flight_session
 from app.telemetry import TelemetryState, run_telemetry_forever
 
-from app.logger import setup_logger
+from shared_logger.logger import setup_logger
 import logging
 
 # logger setup

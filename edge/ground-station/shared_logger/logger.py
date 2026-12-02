@@ -19,7 +19,11 @@ class LogFormatter(logging.Formatter):
             entry["exc"] = self.formatException(record.exc_info)
         return json.dumps(entry)
 
-def setup_logger(name: str = "app", level: int = logging.INFO) -> logging.Logger:
+def setup_logger(
+    name: str = "app",
+    level: int = logging.INFO,
+    file_level: int | None = None,
+) -> logging.Logger:
     logger = logging.getLogger(name)
     logger.setLevel(level)
 
@@ -40,6 +44,7 @@ def setup_logger(name: str = "app", level: int = logging.INFO) -> logging.Logger
         backupCount=5,
         encoding="utf-8",
     )
+    file_handler.setLevel(level if file_level is None else file_level)
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
 

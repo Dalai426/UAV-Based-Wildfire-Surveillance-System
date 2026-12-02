@@ -99,11 +99,11 @@ class CredentialsManager:
                 delay = timedelta(seconds=FALLBACK_RETRY_SECONDS)
                 reason = "Invalid credential response"
 
-            logger.warning(
-                "Credential fetch failed: %s; retrying in %.1f seconds",
-                reason,
-                delay.total_seconds(),
-            )
+                logger.warning(
+                    "Credential fetch failed: %s; retrying in %.1f seconds",
+                    reason,
+                    delay.total_seconds(),
+                )
 
             # Wait outside the lock so the other worker can still try fetching credentials.
             time.sleep(delay.total_seconds())

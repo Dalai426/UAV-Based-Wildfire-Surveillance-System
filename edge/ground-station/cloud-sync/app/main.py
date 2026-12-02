@@ -9,10 +9,11 @@ import httpx
 from app.auth import CredentialsManager
 from app.event_worker import run_event_worker
 from app.evidence_worker import run_evidence_worker
+from shared_logger.logger import setup_logger
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO)
+    setup_logger(level=logging.INFO, file_level=logging.WARNING)
 
     # The IoT credentials endpoint uses mutual TLS:
     # we verify the server and authenticate with our device certificate.

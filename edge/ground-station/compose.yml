@@ -57,7 +57,8 @@ services:
   # - persistent event state
   ground-station-core:
     build:
-      context: ./ground-station-core
+      context: .
+      dockerfile: ground-station-core/Dockerfile
 
     restart: unless-stopped
 
@@ -119,7 +120,7 @@ services:
 
   cloud-sync:
     build:
-      context: ./cloud-sync
+      context: .
     restart: unless-stopped
 
     environment:
@@ -144,6 +145,9 @@ services:
       # Read authentication files from the host
       - ${CLOUD_CERTS_DIR:?Set CLOUD_CERTS_DIR in .env with an absolute path to the local certificate directory}:/certs:ro
 
+      # Logs
+      - ./data/logs:/data/logs:ro
+
   cloudwatch-agent:
       image: amazon/cloudwatch-agent:latest
       restart: unless-stopped
@@ -154,6 +158,5 @@ services:
         AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
 
       volumes:
-
         - ./cwAgent/config.json:/etc/cwagentconfig.json:ro
         - ./data/logs:/logs:ro
