@@ -51,7 +51,7 @@ from shared_logger.logger import setup_logger
 import logging
 
 # logger setup
-log = setup_logger(name="ground-station-core", level=logging.WARNING)
+log = setup_logger(name="ground-station-core", level=logging.INFO)
 
 # Main Ground Station Core HTTP API.
 
@@ -131,6 +131,17 @@ episode_event_id = None
 episode_last_detection = None
 
 
+def safe_validation_errors(exc: RequestValidationError | ValidationError):
+    return [
+        {
+            "loc": error.get("loc"),
+            "msg": error.get("msg"),
+            "type": error.get("type"),
+        }
+        for error in exc.errors()
+    ]
+
+
 @app.on_event("startup")
 def startup():
     """
@@ -139,6 +150,7 @@ def startup():
 
     init_db()
     initialise_sentinel_database()
+    log.info("ground station core started", extra={"ctx": {"drone_id": DRONE_ID}})
 
 
 @app.on_event("startup")
@@ -153,6 +165,19 @@ async def start_telemetry_receiver():
     global telemetry_task
 
     telemetry_task = asyncio.create_task(run_telemetry_forever(telemetry_state))
+    telemetry_task.add_done_callback(_on_telemetry_done)
+
+# callback that catches crashes or unexpected exits 
+def _on_telemetry_done(task: asyncio.Task):
+    if task.cancelled():
+        return
+
+    exc = task.exception()
+    if exc is not None:
+        log.error(
+            "telemetry receiver task crashed",
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
 
 
 @app.on_event("shutdown")
@@ -161,14 +186,23 @@ async def stop_telemetry_receiver():
     Stop the telemetry receiver when the Core shuts down.
     """
 
+    log.info("ground station core shutting down")
     if telemetry_task is not None:
         telemetry_task.cancel()
+
 
 @app.exception_handler(RequestValidationError)
 async def log_request_validation(request: Request, exc: RequestValidationError):
     log.warning(
         "request validation failed",
-        extra={"ctx": {"path": request.url.path, "errors": exc.errors()}},
+        extra={
+            "ctx": {
+                "path": request.url.path,
+                "method": request.method,
+                "client": request.client.host if request.client else None,
+                "errors": safe_validation_errors(exc),
+            }
+        },
     )
     return await request_validation_exception_handler(request, exc)
 
@@ -181,6 +215,8 @@ async def log_http_exception(request: Request, exc: HTTPException):
         "http error",
         extra={"ctx": {
             "path": request.url.path,
+            "method": request.method,
+            "client": request.client.host if request.client else None,
             "status": exc.status_code,
             "detail": exc.detail,
         }},
@@ -191,7 +227,13 @@ async def log_http_exception(request: Request, exc: HTTPException):
 async def log_internal_validation(request: Request, exc: ValidationError):
     log.error(
         "internal validation failed",
-        extra={"ctx": {"path": request.url.path, "errors": exc.errors()}},
+        extra={
+            "ctx": {
+                "path": request.url.path,
+                "method": request.method,
+                "errors": safe_validation_errors(exc),
+            }
+        },
     )
     return JSONResponse(
         status_code=500,
@@ -199,9 +241,29 @@ async def log_internal_validation(request: Request, exc: ValidationError):
     )
 
 
+@app.exception_handler(Exception)
+async def log_unhandled_exception(request: Request, exc: Exception):
+    log.error(
+        "unhandled exception",
+        exc_info=(type(exc), exc, exc.__traceback__),
+        extra={
+            "ctx": {
+                "path": request.url.path,
+                "method": request.method,
+                "client": request.client.host if request.client else None,
+            }
+        },
+    )
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error"},
+    )
+
+
 
 async def save_evidence(request: CreateEvidence) -> Evidence:
     """Create evidence and report failures with IDs for retry."""
+    ctx = {"event_id": request.event_id, "evidence_id": request.evidence_id}
     try:
         # Download the requested footage and save the video
         # and metadata. Returns a completed Evidence model
@@ -209,10 +271,12 @@ async def save_evidence(request: CreateEvidence) -> Evidence:
 
         # Store the file details and mark this evidence ready
         mark_evidence_ready(evidence)
+        log.info("evidence ready", extra={"ctx": ctx})
         return evidence
 
     except httpx.HTTPError as exc:
         # MediaMTX was unavailable or rejected the request
+        log.exception("MediaMTX evidence retrieval failed", extra={"ctx": ctx})
         mark_evidence_failed(request.evidence_id)
 
         raise HTTPException(
@@ -226,6 +290,7 @@ async def save_evidence(request: CreateEvidence) -> Evidence:
 
     except (OSError, ValidationError) as exc:
         # Saving files or validating evidence metadata failed
+        log.exception("evidence storage or validation failed", extra={"ctx": ctx})
         mark_evidence_failed(request.evidence_id)
 
         raise HTTPException(
@@ -249,8 +314,20 @@ async def fetch_evidence_later(request: CreateEvidence):
     # A failure is already marked in the database and can be retried
     try:
         await save_evidence(request)
-    except HTTPException as exc:
-        log.error("evidence creation failed", extra={"ctx": {"status": exc.status_code, "detail": exc.detail}},)
+    except HTTPException:
+        # save_evidence logs expected failures with the original exception.
+        return
+    except Exception:
+        log.exception(
+            "unexpected error creating evidence",
+            extra={
+                "ctx": {
+                    "event_id": request.event_id,
+                    "evidence_id": request.evidence_id,
+                }
+            },
+        )
+        mark_evidence_failed(request.evidence_id)
 
 @app.post("/events")
 async def create_event(
@@ -286,6 +363,10 @@ async def create_event(
         and detection_time - episode_last_detection <= timedelta(seconds=EPISODE_GAP_S)
     ):
         episode_last_detection = max(episode_last_detection, detection_time)
+        log.debug(
+            "detection joined existing episode",
+            extra={"ctx": {"event_id": episode_event_id}},
+        )
         return {"event_id": episode_event_id, "new_event": False}
 
     # Where the drone was when the frame was seen
@@ -342,6 +423,18 @@ async def create_event(
         drone_id=DRONE_ID,
         cloud_payload_json=cloud_event.model_dump_json(),
     )
+    log.info(
+        "event created",
+        extra={
+            "ctx": {
+                "event_id": event_id,
+                "evidence_id": evidence_id,
+                "confidence_percent": request.confidence_percent,
+                "detection_time": detection_time.isoformat(),
+                "telemetry_distance_s": round(float(distance_s), 3),
+            }
+        },
+    )
 
     # This event starts a new fire episode
     episode_event_id = event_id
@@ -374,6 +467,8 @@ async def create_event(
 
 @app.post("/evidence/{evidence_id}/retry")
 async def retry_evidence(evidence_id: str):
+    log.info("evidence retry requested", extra={"ctx": {"evidence_id": evidence_id}})
+
     # Load the original inputs so retries reuse the same identity,
     # source stream, and requested interval
     record = get_evidence(evidence_id)
@@ -470,10 +565,22 @@ async def initialise_handshake(request: HandshakeInitRequest):
             drone_cert_pem=drone_cert_pem,
         )
 
+        log.info(
+            "handshake init accepted",
+            extra={"ctx": {"drone_id": request.drone_id}},
+        )
         return response
 
     except ValueError as exc:
-        print(exc)
+        log.warning(
+            "handshake init rejected",
+            extra={
+                "ctx": {
+                    "drone_id": request.drone_id,
+                    "error_type": type(exc).__name__,
+                }
+            },
+        )
         raise HTTPException(
             status_code=401,
             detail="Drone authentication failed",
@@ -483,17 +590,27 @@ async def initialise_handshake(request: HandshakeInitRequest):
 @app.post("/sentinel/handshake/complete")
 async def finish_handshake(request: HandshakeCompleteRequest):
     try:
-        complete_handshake(
+        result = complete_handshake(
             handshake_id=request.handshake_id,
             drone_confirmation=request.confirmation,
         )
+
+        log.info(
+            "session established",
+            extra={"ctx": {"drone_id": result["drone_id"]}},
+        )
+        
         return {
             "status": "authenticated",
             "message": "SENTINEL session established",
         }
 
     except ValueError as exc:
-        print(exc)
+        log.warning(
+            "handshake confirmation failed",
+            extra={"ctx": {"error_type": type(exc).__name__}},
+        )
+
         raise HTTPException(
             status_code=401,
             detail="Session key confirmation failed",
@@ -511,12 +628,23 @@ async def missionComplete(request: RevokeRequest):
             ),
         )
         revoke_flight_session(request.drone_id)
+
+        log.info("session revoked", extra={"ctx": {"drone_id": request.drone_id}})
+        
         return {
             "status": "revoked",
             "message": "SENTINEL session revoked",
         }
     except ValueError as exc:
-        print(exc)
+        log.warning(
+            "session revoke rejected",
+            extra={
+                "ctx": {
+                    "drone_id": request.drone_id,
+                    "error_type": type(exc).__name__,
+                }
+            },
+        )
         raise HTTPException(
             status_code=401,
             detail="Session key confirmation failed",
