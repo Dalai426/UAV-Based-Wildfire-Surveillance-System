@@ -7,7 +7,11 @@ services:
   media-server:
     image: bluenviron/mediamtx:1
     restart: unless-stopped
+    user: "10004:10004"
 
+    networks:
+      surveillance_net:
+        ipv4_address: 172.20.0.10
     volumes:
       # MediaMTX configuration
       - ./mediamtx/mediamtx.yml:/mediamtx.yml:ro
@@ -34,10 +38,11 @@ services:
       dockerfile: inference-service/Dockerfile
 
     restart: unless-stopped
-
     depends_on:
       - media-server
-
+    networks:
+      surveillance_net:
+        ipv4_address: 172.20.0.11
     environment:
       SERVICE_NAME: inference-service
       RTSP_URL: ${RTSP_URL:-rtsp://media-server:8554/d7f3a91c}
@@ -71,7 +76,9 @@ services:
     # The Core must still tolerate MediaMTX temporarily being unavailable
     depends_on:
       - media-server
-
+    networks:
+      surveillance_net:
+        ipv4_address: 172.20.0.12
     environment:
       # Temporary MVP configuration
       # Later these should come from drone/session registration instead
@@ -107,9 +114,6 @@ services:
       # GroundStationCore logs
       - ./data/logs:/data/logs
     ports:
-      # Ground Station Core API
-      - "8080:8080"
-
       # Drone telemetry (MAVLink)
       #
       # UDP, not TCP: "/udp" is required, Docker maps TCP otherwise
@@ -125,7 +129,9 @@ services:
     build:
       context: .
     restart: unless-stopped
-
+    networks:
+      surveillance_net:
+        ipv4_address: 172.20.0.13
     environment:
       CLOUD_API_BASE_URL: ${CLOUD_API_BASE_URL}
       AWS_REGION: ${AWS_REGION}
@@ -163,3 +169,9 @@ services:
       volumes:
         - ./cwAgent/config.json:/etc/cwagentconfig.json:ro
         - ./data/logs:/logs:ro
+networks:
+  surveillance_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/24

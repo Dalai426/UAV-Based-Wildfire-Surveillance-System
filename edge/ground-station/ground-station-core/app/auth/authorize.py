@@ -14,7 +14,6 @@ def authorize_session(drone_id: str, session: bytes):
         resp["session_key"],
     ):
         raise ValueError("Invalid session token")
-
     return {
         "drone_id": resp["drone_id"],
         "session": session,
