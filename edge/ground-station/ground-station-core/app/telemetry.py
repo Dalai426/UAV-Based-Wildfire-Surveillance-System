@@ -1,5 +1,6 @@
 import asyncio
 import bisect
+import logging
 import os
 import time
 from collections import deque
@@ -7,6 +8,8 @@ from datetime import datetime, timezone
 
 from mavsdk.asyncio import ComponentType, Configuration, Mavsdk
 from mavsdk.asyncio.plugins.telemetry import TelemetryAsync, TelemetryError
+
+log = logging.getLogger("ground-station-core")
 
 
 # Where the GSCore listens for the drone's MAVLink telemetry
@@ -217,7 +220,7 @@ async def receive_telemetry(state: TelemetryState, connection_url: str):
     async with Mavsdk(config) as mavsdk:
 
         await mavsdk.add_any_connection(connection_url)
-        print(f"Telemetry: waiting for the drone on {connection_url}")
+        log.info("waiting for drone telemetry")
 
         # Wait until an autopilot sends its heartbeat
         # This way the Core can start before the drone
@@ -225,7 +228,7 @@ async def receive_telemetry(state: TelemetryState, connection_url: str):
         while system is None:
             system = await mavsdk.first_autopilot(timeout_s=5.0)
 
-        print("Telemetry: connected to the drone")
+        log.info("drone telemetry connected")
         state.error = None
 
         telemetry = TelemetryAsync(system)
@@ -244,9 +247,9 @@ async def receive_telemetry(state: TelemetryState, connection_url: str):
                 try:
                     await set_rate(TELEMETRY_RATE_HZ)
                 except TelemetryError as exc:
-                    print(
-                        f"Telemetry: could not set the rate ({exc}); "
-                        "using the autopilot's default"
+                    log.warning(
+                        "could not set telemetry rate; using autopilot default",
+                        extra={"ctx": {"error": str(exc)}},
                     )
 
         # One small loop per kind of telemetry. Each waits for
@@ -328,9 +331,15 @@ async def run_telemetry_forever(state: TelemetryState):
 
         except Exception as exc:
             state.error = exc
-            print(
-                f"Telemetry: receiver failed ({exc!r}); "
-                f"retrying in {RETRY_AFTER_S:.0f} s"
+            log.warning(
+                "telemetry receiver failed; retrying",
+                extra={
+                    "ctx": {
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                        "retry_after_s": RETRY_AFTER_S,
+                    }
+                },
             )
 
         await asyncio.sleep(RETRY_AFTER_S)

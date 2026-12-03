@@ -4,18 +4,25 @@ from collections import deque
 from inference import CustomModel
 from datetime import datetime, timezone
 
+import logging
+from shared_logger.logger import setup_logger
+
 os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
 
 import cv2
 import requests
 
+log = setup_logger(name="inference-service")
+
+
+
 URL = os.environ["RTSP_URL"]
-print("url: ", URL, flush=True)
+#print("url: ", URL, flush=True)
 
 cap = cv2.VideoCapture(URL)
 
 while not cap.isOpened():
-    print("Could not open video stream. Retrying in 5 seconds")
+    log.warning("Could not open video stream. Retrying in 5 seconds")
     time.sleep(5)
     cap = cv2.VideoCapture(URL)
 
@@ -60,7 +67,7 @@ while True:
     grabTime = datetime.now(timezone.utc)
 
     if not grabbed:
-        print("Failed to capture frame", flush=True)
+        log.warning("Failed to capture frame")
         time.sleep(5)
         cap.release()
         cap = openStream(URL)
@@ -73,10 +80,11 @@ while True:
     if frameCount % (streamFps // TARGET_FPS) == 0:
         ret, frame = cap.retrieve()
         if not ret:
-            print("Failed to retrieve frame", flush=True)
+            log.warning("Failed to retrieve frame", extra={"ctx": {"skipped": skippedFramesCount}})
+
             skippedFramesCount += 1
             if skippedFramesCount >= MAX_SKIPPED_FRAMES:
-                print("Too many skipped frames. Reconnecting to stream.", flush=True)
+                log.error("Too many skipped frames, reconnecting")
                 cap.release()
                 cap = openStream(URL)
                 skippedFramesCount = 0
@@ -93,10 +101,10 @@ while True:
         if len(fireFrames) >= CONFIRM_MIN:
             # X is the oldest fire frame in the window: when the fire was first seen
             detectionTime, confidence = fireFrames[0]
-            print(frameCount, " : ", confidence, " : ", detectionTime, flush=True)
+            log.info("detection delivered", extra={"ctx": {"frame_count": frameCount, "confidence": confidence, "detection_time": detectionTime.isoformat()}})
             # Report the detection; the Core picks the clip and the drone's position at X
             response = requests.post("http://ground-station-core:8080/events", json={"detection_time": detectionTime.isoformat(), "confidence_percent": confidence * 100})
-            print(response.status_code, response.text, flush=True)
+            log.info("event details", extra={"ctx": {"status": response.status_code, "text": response.text}})
 
 
 

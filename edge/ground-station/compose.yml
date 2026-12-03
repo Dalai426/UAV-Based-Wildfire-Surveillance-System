@@ -30,7 +30,8 @@ services:
   # CPU-based wildfire inference service
   inference-service:
     build:
-      context: ./inference-service
+      context: ./
+      dockerfile: inference-service/Dockerfile
 
     restart: unless-stopped
 
@@ -38,6 +39,7 @@ services:
       - media-server
 
     environment:
+      SERVICE_NAME: inference-service
       RTSP_URL: ${RTSP_URL:-rtsp://media-server:8554/d7f3a91c}
       MODEL_WEIGHTS_PATH: /models/mobilenet_v2_flame3.pth
       STREAM_KEY: ${STREAM_KEY}
@@ -45,6 +47,7 @@ services:
 
     volumes:
       - ./models:/models:ro
+      - ./data/logs:/data/logs
 
   # Main application service running on the ground station
   #
