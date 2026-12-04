@@ -7,6 +7,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
+COPY shared_logger ./shared_logger
 
 # Run Cloud Sync as a non-root user in Core's shared data group.
 RUN groupadd --gid 10000 gsdata \

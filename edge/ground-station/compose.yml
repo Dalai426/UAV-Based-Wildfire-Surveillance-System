@@ -34,7 +34,8 @@ services:
   # CPU-based wildfire inference service
   inference-service:
     build:
-      context: ./inference-service
+      context: ./
+      dockerfile: inference-service/Dockerfile
 
     restart: unless-stopped
     depends_on:
@@ -43,6 +44,7 @@ services:
       surveillance_net:
         ipv4_address: 172.20.0.11
     environment:
+      SERVICE_NAME: inference-service
       RTSP_URL: ${RTSP_URL:-rtsp://media-server:8554/d7f3a91c}
       MODEL_WEIGHTS_PATH: /models/mobilenet_v2_flame3.pth
       STREAM_KEY: ${STREAM_KEY}
@@ -50,6 +52,7 @@ services:
 
     volumes:
       - ./models:/models:ro
+      - ./data/logs:/data/logs
 
   # Main application service running on the ground station
   #
@@ -62,7 +65,9 @@ services:
   # - persistent event state
   ground-station-core:
     build:
-      context: ./ground-station-core
+      context: .
+      dockerfile: ground-station-core/Dockerfile
+
     restart: unless-stopped
 
     # Start MediaMTX before starting the Core
@@ -77,6 +82,7 @@ services:
     environment:
       # Temporary MVP configuration
       # Later these should come from drone/session registration instead
+      SERVICE_NAME: ground-station-core
       DRONE_ID: ${DRONE_ID}
       STREAM_KEY: ${STREAM_KEY}
 
@@ -104,6 +110,9 @@ services:
 
       # Read authentication files from the host.
       - ${CLOUD_CERTS_DIR:?Set CLOUD_CERTS_DIR in .env with an absolute path to the local certificate directory}:/certs:ro
+
+      # GroundStationCore logs
+      - ./data/logs:/data/logs
     ports:
       # Drone telemetry (MAVLink)
       #
@@ -118,7 +127,7 @@ services:
 
   cloud-sync:
     build:
-      context: ./cloud-sync
+      context: .
     restart: unless-stopped
     networks:
       surveillance_net:
@@ -144,6 +153,22 @@ services:
 
       # Read authentication files from the host
       - ${CLOUD_CERTS_DIR:?Set CLOUD_CERTS_DIR in .env with an absolute path to the local certificate directory}:/certs:ro
+
+      # Logs
+      - ./data/logs:/data/logs:ro
+
+  cloudwatch-agent:
+      image: amazon/cloudwatch-agent:latest
+      restart: unless-stopped
+
+      environment:
+        AWS_REGION: ${AWS_REGION}
+        AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+        AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+
+      volumes:
+        - ./cwAgent/config.json:/etc/cwagentconfig.json:ro
+        - ./data/logs:/logs:ro
 networks:
   surveillance_net:
     driver: bridge

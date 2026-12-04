@@ -5,13 +5,14 @@ FROM python:3.13-slim
 WORKDIR /app
 
 # Copy dependencies separately so Docker can cache this layer
-COPY requirements.txt .
+COPY ground-station-core/requirements.txt .
 
 # Install Python dependencies
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy the application source
-COPY app ./app
+COPY ground-station-core/app ./app
+COPY shared_logger ./shared_logger
 
 # Create a non-root Core user in the shared data group used with Cloud Sync.
 # Fixed UID/GID values keep file ownership consistent across image rebuilds.
