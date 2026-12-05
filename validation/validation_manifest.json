@@ -1,0 +1,40 @@
+{
+  "results": [
+    {
+      "scenario_id": "1",
+      "category": "negative",
+      "video_file": "karkkila_44.mp4",
+      "outcome": "no_fire_or_smoke",
+      "description": "Top-down footage; no fire or smoke; moving drone; 30 seconds.",
+      "events_count": null,
+      "time_to_alert_sec": null
+    },
+    {
+      "scenario_id": "2",
+      "category": "early_fire",
+      "video_file": "heinola_104.mp4",
+      "outcome": "early_fire_with_smoke_no_visible_flame",
+      "description": "Tilted footage; early fire visible from the first frame, but no flame is visible; small smoke plume; moving drone; 30 seconds.",
+      "events_count": null,
+      "time_to_alert_sec": null
+    },
+    {
+      "scenario_id": "3",
+      "category": "smoke",
+      "video_file": "heinola_53.mp4",
+      "outcome": "smoke_only",
+      "description": "Tilted footage; smoke visible throughout; stationary drone; 30 seconds.",
+      "events_count": null,
+      "time_to_alert_sec": null
+    },
+    {
+      "scenario_id": "4",
+      "category": "fire",
+      "video_file": "flame.mp4",
+      "outcome": "fire_visible_after_10:13",
+      "description": "Tilted footage from a moving drone; no fire is visible at 09:50, then the camera moves to reveal fire.",
+      "events_count": null,
+      "time_to_alert_sec": null
+    }
+  ]
+}
