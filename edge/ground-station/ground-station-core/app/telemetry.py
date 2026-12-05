@@ -5,9 +5,10 @@ import os
 import time
 from collections import deque
 from datetime import datetime, timezone
-
+from enum import Enum
 from mavsdk.asyncio import ComponentType, Configuration, Mavsdk
 from mavsdk.asyncio.plugins.telemetry import TelemetryAsync, TelemetryError
+from typing import Any
 
 log = logging.getLogger("ground-station-core")
 
@@ -37,6 +38,14 @@ COORDINATE_DECIMALS = 7
 OTHER_DECIMALS = 3
 
 
+class LinkStatus(Enum):
+    ERROR = "ERROR"
+    NO_LINK = "NO LINK"
+    STALE = "STALE"
+    NO_FIX = "NO FIX"
+    OK = "OK"
+
+
 class TelemetryState:
     """
     The latest telemetry received from the drone.
@@ -54,7 +63,6 @@ class TelemetryState:
             "lon": None,
             "alt_rel_home_m": None,
             "alt_amsl_m": None,
-
             # How it moves and how it is tilted
             "vel_north_m_s": None,
             "vel_east_m_s": None,
@@ -62,11 +70,9 @@ class TelemetryState:
             "roll_deg": None,
             "pitch_deg": None,
             "yaw_deg": None,
-
             # The autopilot's own clock (seconds since it started)
             # for the latest attitude message
             "drone_time_s": None,
-
             # Drone state
             "battery_pct": None,
             "battery_v": None,
@@ -88,7 +94,7 @@ class TelemetryState:
 
         # Set when the telemetry receiver failed, cleared when
         # it reconnects
-        self.error = None
+        self.error: Exception | None = None
 
     def update(self, **fields):
         """
@@ -99,9 +105,7 @@ class TelemetryState:
 
         if "lat" in fields:
             self._last_position_time = time.time()
-            self._has_fix = not (
-                fields["lat"] == 0 and fields["lon"] == 0
-            )
+            self._has_fix = not (fields["lat"] == 0 and fields["lon"] == 0)
 
             # Save a snapshot of all fields with its arrival time
             self._history.append((self._last_position_time, dict(self._data)))
@@ -110,7 +114,7 @@ class TelemetryState:
             while self._history[0][0] < self._last_position_time - HISTORY_S:
                 self._history.popleft()
 
-    def link_status(self):
+    def link_status(self) -> LinkStatus:
         """
         How healthy the telemetry link is right now.
 
@@ -122,18 +126,18 @@ class TelemetryState:
         """
 
         if self.error is not None:
-            return "ERROR"
+            return LinkStatus.ERROR
 
         if self._last_position_time is None:
-            return "NO LINK"
+            return LinkStatus.NO_LINK
 
         if time.time() - self._last_position_time > STALE_AFTER_S:
-            return "STALE"
+            return LinkStatus.STALE
 
         if not self._has_fix:
-            return "NO FIX"
+            return LinkStatus.NO_FIX
 
-        return "OK"
+        return LinkStatus.OK
 
     def snapshot(self):
         """
@@ -141,9 +145,9 @@ class TelemetryState:
         the ground speed and when the last position arrived.
         """
 
-        data = dict(self._data)
+        data: dict[str, Any] = dict(self._data)
 
-        data["link_status"] = self.link_status()
+        data["link_status"] = self.link_status().value
 
         # Ground speed from the north and east velocity,
         # using Pythagoras
@@ -151,7 +155,7 @@ class TelemetryState:
         east = data["vel_east_m_s"]
 
         if north is not None and east is not None:
-            data["ground_speed_m_s"] = (north ** 2 + east ** 2) ** 0.5
+            data["ground_speed_m_s"] = (north**2 + east**2) ** 0.5
         else:
             data["ground_speed_m_s"] = None
 
@@ -193,9 +197,11 @@ class TelemetryState:
         i = bisect.bisect_left(self._history, x, key=lambda entry: entry[0])
 
         # The closest entry is the one just before or just after x
-        neighbours = [self._history[j] for j in (i - 1, i) if 0 <= j < len(self._history)]
+        neighbours = [
+            self._history[j] for j in (i - 1, i) if 0 <= j < len(self._history)
+        ]
         entry_time, data = min(neighbours, key=lambda entry: abs(entry[0] - x))
-        distance_s = abs(entry_time - x)
+        distance_s = float(abs(entry_time - x))
 
         # Too far away: the drone may have moved a lot in between
         if distance_s > STALE_AFTER_S:
@@ -211,9 +217,7 @@ async def receive_telemetry(state: TelemetryState, connection_url: str):
     """
 
     # We identify ourselves to the drone as a ground station
-    config = Configuration.create_with_component_type(
-        ComponentType.GROUND_STATION
-    )
+    config = Configuration.create_with_component_type(ComponentType.GROUND_STATION)
 
     # "async with" shuts MAVSDK down cleanly when the block ends,
     # also when it ends with an error
