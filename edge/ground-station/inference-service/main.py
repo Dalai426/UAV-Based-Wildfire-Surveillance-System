@@ -12,7 +12,7 @@ os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
 import cv2
 import requests
 
-log = setup_logger(name="inference-service")
+log = setup_logger(name="inference-service", level=logging.INFO)
 
 
 
