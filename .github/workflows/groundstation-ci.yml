@@ -20,7 +20,11 @@ jobs:
       # 2. Build the Docker Compose
       - name: Build Docker Compose
         working-directory: edge/ground-station
-        run: docker compose build
+        env:
+          CLOUD_CERTS_DIR: /tmp/ci-certs
+        run: |
+          mkdir -p /tmp/ci-certs
+          docker compose build
 
       # 3. Verify whether the images are built
       - name: Verify built images
