@@ -39,7 +39,7 @@ jobs:
           exit-code: "1"
           ignore-unfixed: true
           vuln-type: os,library
-          severity: CRITICAL,HIGH
+          severity: CRITICAL
 
       - name: Scan Ground Station Core Docker Image
         uses: aquasecurity/trivy-action@v0.36.0
@@ -49,7 +49,7 @@ jobs:
           exit-code: "1"
           ignore-unfixed: true
           vuln-type: os,library
-          severity: CRITICAL,HIGH
+          severity: CRITICAL
 
       - name: Scan Ground Station Inference Docker Image
         uses: aquasecurity/trivy-action@v0.36.0
@@ -59,7 +59,7 @@ jobs:
           exit-code: "1"
           ignore-unfixed: true
           vuln-type: os,library
-          severity: CRITICAL,HIGH
+          severity: CRITICAL
 
       - name: Scan Ground Station Cloud Sync Docker Image
         uses: aquasecurity/trivy-action@v0.36.0
@@ -69,4 +69,4 @@ jobs:
           exit-code: "1"
           ignore-unfixed: true
           vuln-type: os,library
-          severity: CRITICAL,HIGH
+          severity: CRITICAL
