@@ -22,7 +22,7 @@ def send_event(
     )
 
     # Sign and send the same bytes. Changing the body after signing
-    # would make the signature invalid.
+    # would make the signature invalid
     body = payload_json.encode("utf-8")
 
     request = AWSRequest(
@@ -52,4 +52,3 @@ def send_event(
     response.raise_for_status()
 
     return response
-
