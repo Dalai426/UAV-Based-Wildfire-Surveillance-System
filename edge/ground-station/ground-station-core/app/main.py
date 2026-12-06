@@ -30,7 +30,7 @@ from app.db import (
     mark_evidence_ready,
 )
 
-from app.evidence import create_evidence
+from app.evidence import EvidenceUnavailableError, create_evidence
 
 from app.models.evidence import CreateEvidence, Evidence
 from app.models.events import CreateEventRequest, DetectionEvent
@@ -269,17 +269,23 @@ async def save_evidence(request: CreateEvidence) -> Evidence:
     """Create evidence and report failures with IDs for retry."""
     ctx = {"event_id": request.event_id, "evidence_id": request.evidence_id}
     try:
-        # Download the requested footage and save the video
-        # and metadata. Returns a completed Evidence model
-        evidence = await create_evidence(request)
+        # Read the original detection time from the saved event.
+        event = get_event(request.event_id)
+        detection_time = DetectionEvent.model_validate_json(
+            event["cloud_payload_json"]
+        ).detection_time
+
+        # Download the footage and save the video and metadata.
+        # Returns a completed Evidence model.
+        evidence = await create_evidence(request, detection_time)
 
         # Store the file details and mark this evidence ready
         mark_evidence_ready(evidence)
         log.info("evidence ready", extra={"ctx": ctx})
         return evidence
 
-    except httpx.HTTPError as exc:
-        # MediaMTX was unavailable or rejected the request
+    except (httpx.HTTPError, EvidenceUnavailableError) as exc:
+        # MediaMTX could not supply footage for this detection.
         log.exception("MediaMTX evidence retrieval failed", extra={"ctx": ctx})
         mark_evidence_failed(request.evidence_id)
 
