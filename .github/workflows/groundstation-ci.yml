@@ -28,7 +28,7 @@ jobs:
 
       # 4. Scan the vulnerabilities of the Docker images using Trivy
       - name: Scan MediaMTX Docker Image
-        uses: aquasecurity/trivy-action@0.29.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: bluenviron/mediamtx:1
           format: table
@@ -38,7 +38,7 @@ jobs:
           severity: CRITICAL,HIGH
 
       - name: Scan Ground Station Core Docker Image
-        uses: aquasecurity/trivy-action@0.29.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ground-station-core:latest
           format: table
@@ -48,7 +48,7 @@ jobs:
           severity: CRITICAL,HIGH
 
       - name: Scan Ground Station Inference Docker Image
-        uses: aquasecurity/trivy-action@0.29.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ground-station-inference-service:latest
           format: table
@@ -58,7 +58,7 @@ jobs:
           severity: CRITICAL,HIGH
 
       - name: Scan Ground Station Cloud Sync Docker Image
-        uses: aquasecurity/trivy-action@0.29.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ground-station-cloud-sync:latest
           format: table
