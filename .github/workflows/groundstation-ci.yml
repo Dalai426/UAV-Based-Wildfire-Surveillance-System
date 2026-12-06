@@ -3,10 +3,13 @@ on:
   push:
     branches:
       - "**"
-  # on merge
+    paths:
+      - "edge/ground-station/**"
   pull_request:
     branches:
       - "**"
+    paths:
+      - "edge/ground-station/**"
 
 jobs:
   security-scan:
