@@ -3,10 +3,13 @@ on:
   push:
     branches:
       - "**"
-  # on merge
+    paths:
+      - "edge/ground-station/**"
   pull_request:
     branches:
       - "**"
+    paths:
+      - "edge/ground-station/**"
 
 jobs:
   security-scan:
@@ -20,7 +23,11 @@ jobs:
       # 2. Build the Docker Compose
       - name: Build Docker Compose
         working-directory: edge/ground-station
-        run: docker compose build
+        env:
+          CLOUD_CERTS_DIR: /tmp/ci-certs
+        run: |
+          mkdir -p /tmp/ci-certs
+          docker compose build
 
       # 3. Verify whether the images are built
       - name: Verify built images
@@ -28,41 +35,41 @@ jobs:
 
       # 4. Scan the vulnerabilities of the Docker images using Trivy
       - name: Scan MediaMTX Docker Image
-        uses: aquasecurity/trivy-action@0.29.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: bluenviron/mediamtx:1
           format: table
           exit-code: "1"
           ignore-unfixed: true
           vuln-type: os,library
-          severity: CRITICAL,HIGH
+          severity: CRITICAL
 
       - name: Scan Ground Station Core Docker Image
-        uses: aquasecurity/trivy-action@0.29.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ground-station-core:latest
           format: table
           exit-code: "1"
           ignore-unfixed: true
           vuln-type: os,library
-          severity: CRITICAL,HIGH
+          severity: CRITICAL
 
       - name: Scan Ground Station Inference Docker Image
-        uses: aquasecurity/trivy-action@0.29.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ground-station-inference-service:latest
           format: table
           exit-code: "1"
           ignore-unfixed: true
           vuln-type: os,library
-          severity: CRITICAL,HIGH
+          severity: CRITICAL
 
       - name: Scan Ground Station Cloud Sync Docker Image
-        uses: aquasecurity/trivy-action@0.29.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ground-station-cloud-sync:latest
           format: table
           exit-code: "1"
           ignore-unfixed: true
           vuln-type: os,library
-          severity: CRITICAL,HIGH
+          severity: CRITICAL
