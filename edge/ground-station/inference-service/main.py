@@ -72,7 +72,7 @@ while True:
 
     if not grabbed:
         log.warning("Failed to capture frame")
-        time.sleep(5)
+        time.sleep(1)
         cap.release()
         cap = openStream(URL)
         # Reconnected stream may have a different FPS
