@@ -22,8 +22,8 @@ URL = os.environ["RTSP_URL"]
 cap = cv2.VideoCapture(URL)
 
 while not cap.isOpened():
-    log.warning("Could not open video stream. Retrying in 5 seconds")
-    time.sleep(5)
+    log.warning("Could not open video stream. Retrying in 1 second")
+    time.sleep(1)
     cap = cv2.VideoCapture(URL)
 
 net = CustomModel(weights_path=os.environ["MODEL_WEIGHTS_PATH"])
@@ -68,7 +68,7 @@ while True:
 
     if not grabbed:
         log.warning("Failed to capture frame")
-        time.sleep(5)
+        time.sleep(1)
         cap.release()
         cap = openStream(URL)
         # Forget frames from before the outage, so X cannot come from them
