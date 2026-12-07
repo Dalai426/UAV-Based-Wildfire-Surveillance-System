@@ -47,8 +47,6 @@ from app.auth.handshake import (
 from app.auth.authorize import authorize_session
 from app.auth.db import initialise_sentinel_database, revoke_flight_session
 from app.telemetry import TelemetryState, run_telemetry_forever
-
-from cloud.gs_backend.events.alert import event
 from shared_logger.logger import setup_logger
 import logging
 
@@ -691,14 +689,16 @@ async def mediamtx_auth(request: Request):
     try:
         data = await request.json()
         client_ip = data.get("ip", "")
-        print(data)
         if client_ip and is_trusted_ip(client_ip):
-            print(f"Trusted service {client_ip}")
+            log.info(f"Trusted service {client_ip}")
             return {"message": f"Trusted service {client_ip}"}
         drone_id = data.get("user")
         session_key = data.get("password")
         if not drone_id or not session_key:
-            print(data)
+            log.warning(
+                "Authentication failed: missing credentials",
+                extra={"ctx": {"data": data}},
+            )
             raise ValueError("Missing drone credentials")
         resp = authorize_session(
             drone_id,
@@ -709,12 +709,18 @@ async def mediamtx_auth(request: Request):
         )
         return {"message": "Authentication successful"}
     except ValueError as exc:
-        print(exc)
+        log.warning(
+            "Authentication failed: invalid credentials",
+            extra={"ctx": {"err": str(exc)}},
+        )
         raise HTTPException(
             status_code=401, detail="Invalid drone credentials"
         ) from exc
     except Exception as exc:
-        print(exc)
+        log.error(
+            "Authentication service error",
+            extra={"ctx": {"err": str(exc)}},
+        )
         raise HTTPException(
             status_code=500, detail="Authentication service error"
         ) from exc
