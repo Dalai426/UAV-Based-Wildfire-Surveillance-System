@@ -66,8 +66,10 @@ def enable_signing(link, session_key):
     ArduPilot does not answer SETUP_SIGNING, so success is read from its heartbeats:
     once they arrive signed, signing is on. If they don't, the mission must not start.
     """
-    # The signing timestamp starts at the current time
-    timestamp = int((time.time() - SIGNING_EPOCH) * 100_000)
+    # The signing timestamp must match the current time. ArduPilot adds 60 seconds to the
+    # timestamp it is given (replay protection after a reboot), so send it 60 seconds early
+    # Otherwise ArduPilot runs a minute ahead and drops the Core's signed messages as too old
+    timestamp = int((time.time() - 60 - SIGNING_EPOCH) * 100_000)
     link.mav.setup_signing_send(link.target_system, link.target_component,
                                 list(session_key), timestamp)
 
@@ -269,8 +271,14 @@ def end_session(session_key):
     while True:
         try:
             sc.revokeSession(session_key)
+            log("SENTINEL session revoked")
             return
         except requests.RequestException as error:
+            # 401: the ground station has no active session with this key, e.g. an earlier
+            # revoke went through but its answer was lost. Retrying cannot change that
+            if error.response is not None and error.response.status_code == 401:
+                log("SENTINEL session already ended on the ground station")
+                return
             log(f"SENTINEL revoke failed ({type(error).__name__}: {error}), retrying in 2s")
         time.sleep(2)
 
@@ -317,7 +325,6 @@ def main():
     disable_signing(link)
     log("MAVLink signing off")
     end_session(session_key)
-    log("SENTINEL session revoked")
 
 
 if __name__ == "__main__":

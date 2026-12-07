@@ -48,9 +48,10 @@ class LinkStatus(Enum):
 
 class TelemetryState:
     """
-    The latest telemetry received from the drone.
+    The latest telemetry received from the drone, and what MAVLink signing needs.
 
-    The telemetry receiver writes into it, the API reads from it.
+    The telemetry receiver writes the telemetry and the current MAVSDK object, the API
+    reads the telemetry. The SENTINEL endpoints write the signing key.
 
     Both run in the same asyncio event loop (FastAPI's), so they
     never run at the same moment and no lock is needed.
@@ -92,9 +93,16 @@ class TelemetryState:
         # one entry per position update
         self._history = deque()
 
-        # Set when the telemetry receiver failed, cleared when
-        # it reconnects
+        # Set when the telemetry receiver failed, cleared when it reconnects
         self.error: Exception | None = None
+
+        # The MAVSDK object of the current connection, None while not connected
+        # The SENTINEL endpoints use it to switch signing on and off
+        self.mavsdk = None
+
+        # The active session's key, None without a session
+        # Kept here so every new MAVSDK connection can switch signing on again
+        self.signing_key: bytes | None = None
 
     def update(self, **fields):
         """
@@ -222,99 +230,106 @@ async def receive_telemetry(state: TelemetryState, connection_url: str):
     # "async with" shuts MAVSDK down cleanly when the block ends,
     # also when it ends with an error
     async with Mavsdk(config) as mavsdk:
+        state.mavsdk = mavsdk
+        try:
+            # A session may already be active (e.g. after a reconnect): sign from the start
+            if state.signing_key is not None:
+                await mavsdk.enable_signing(state.signing_key)
 
-        await mavsdk.add_any_connection(connection_url)
-        log.info("waiting for drone telemetry")
+            await mavsdk.add_any_connection(connection_url)
+            log.info("waiting for drone telemetry")
 
-        # Wait until an autopilot sends its heartbeat
-        # This way the Core can start before the drone
-        system = None
-        while system is None:
-            system = await mavsdk.first_autopilot(timeout_s=5.0)
+            # Wait until an autopilot sends its heartbeat
+            # This way the Core can start before the drone
+            system = None
+            while system is None:
+                system = await mavsdk.first_autopilot(timeout_s=5.0)
 
-        log.info("drone telemetry connected")
-        state.error = None
+            log.info("drone telemetry connected")
+            state.error = None
 
-        telemetry = TelemetryAsync(system)
+            telemetry = TelemetryAsync(system)
 
-        async def request_rates():
-            # Ask the autopilot for 10 updates per second
-            # Runs next to the subscriptions below, so a slow or
-            # unanswered request never delays the data
-            for set_rate in (
-                telemetry.set_rate_position,
-                telemetry.set_rate_velocity_ned,
-                telemetry.set_rate_attitude_euler,
-                # Without a request, the battery only arrives with the about 15s after the position
-                telemetry.set_rate_battery,
-            ):
-                try:
-                    await set_rate(TELEMETRY_RATE_HZ)
-                except TelemetryError as exc:
-                    log.warning(
-                        "could not set telemetry rate; using autopilot default",
-                        extra={"ctx": {"error": str(exc)}},
+            async def request_rates():
+                # Ask the autopilot for 10 updates per second
+                # Runs next to the subscriptions below, so a slow or
+                # unanswered request never delays the data
+                for set_rate in (
+                    telemetry.set_rate_position,
+                    telemetry.set_rate_velocity_ned,
+                    telemetry.set_rate_attitude_euler,
+                    # Without a request, the battery only arrives with the about 15s after the position
+                    telemetry.set_rate_battery,
+                ):
+                    try:
+                        await set_rate(TELEMETRY_RATE_HZ)
+                    except TelemetryError as exc:
+                        log.warning(
+                            "could not set telemetry rate; using autopilot default",
+                            extra={"ctx": {"error": str(exc)}},
+                        )
+
+            # One small loop per kind of telemetry. Each waits for
+            # new values and stores them
+
+            async def position():
+                async for p in telemetry.subscribe_position():
+                    state.update(
+                        lat=p.latitude_deg,
+                        lon=p.longitude_deg,
+                        alt_rel_home_m=p.relative_altitude_m,
+                        alt_amsl_m=p.absolute_altitude_m,
                     )
 
-        # One small loop per kind of telemetry. Each waits for
-        # new values and stores them
+            async def attitude():
+                # timestamp_us is the autopilot's own clock: when the
+                # drone measured this attitude
+                #
+                # yaw_deg is also the drone's heading (where the nose
+                # points), from -180 to 180 degrees
+                async for a in telemetry.subscribe_attitude_euler():
+                    state.update(
+                        roll_deg=a.roll_deg,
+                        pitch_deg=a.pitch_deg,
+                        yaw_deg=a.yaw_deg,
+                        drone_time_s=a.timestamp_us / 1e6,
+                    )
 
-        async def position():
-            async for p in telemetry.subscribe_position():
-                state.update(
-                    lat=p.latitude_deg,
-                    lon=p.longitude_deg,
-                    alt_rel_home_m=p.relative_altitude_m,
-                    alt_amsl_m=p.absolute_altitude_m,
-                )
+            async def velocity():
+                async for v in telemetry.subscribe_velocity_ned():
+                    state.update(
+                        vel_north_m_s=v.north_m_s,
+                        vel_east_m_s=v.east_m_s,
+                        vel_down_m_s=v.down_m_s,
+                    )
 
-        async def attitude():
-            # timestamp_us is the autopilot's own clock: when the
-            # drone measured this attitude
-            #
-            # yaw_deg is also the drone's heading (where the nose
-            # points), from -180 to 180 degrees
-            async for a in telemetry.subscribe_attitude_euler():
-                state.update(
-                    roll_deg=a.roll_deg,
-                    pitch_deg=a.pitch_deg,
-                    yaw_deg=a.yaw_deg,
-                    drone_time_s=a.timestamp_us / 1e6,
-                )
+            async def battery():
+                async for b in telemetry.subscribe_battery():
+                    state.update(
+                        battery_pct=b.remaining_percent,
+                        battery_v=b.voltage_v,
+                    )
 
-        async def velocity():
-            async for v in telemetry.subscribe_velocity_ned():
-                state.update(
-                    vel_north_m_s=v.north_m_s,
-                    vel_east_m_s=v.east_m_s,
-                    vel_down_m_s=v.down_m_s,
-                )
+            async def flight_mode():
+                async for mode in telemetry.subscribe_flight_mode():
+                    state.update(flight_mode=mode.name)
 
-        async def battery():
-            async for b in telemetry.subscribe_battery():
-                state.update(
-                    battery_pct=b.remaining_percent,
-                    battery_v=b.voltage_v,
-                )
+            async def armed():
+                async for is_armed in telemetry.subscribe_armed():
+                    state.update(armed=is_armed)
 
-        async def flight_mode():
-            async for mode in telemetry.subscribe_flight_mode():
-                state.update(flight_mode=mode.name)
-
-        async def armed():
-            async for is_armed in telemetry.subscribe_armed():
-                state.update(armed=is_armed)
-
-        # Run all loops at the same time, until one of them fails
-        await asyncio.gather(
-            request_rates(),
-            position(),
-            attitude(),
-            velocity(),
-            battery(),
-            flight_mode(),
-            armed(),
-        )
+            # Run all loops at the same time, until one of them fails
+            await asyncio.gather(
+                request_rates(),
+                position(),
+                attitude(),
+                velocity(),
+                battery(),
+                flight_mode(),
+                armed(),
+            )
+        finally:
+            state.mavsdk = None
 
 
 async def run_telemetry_forever(state: TelemetryState):
