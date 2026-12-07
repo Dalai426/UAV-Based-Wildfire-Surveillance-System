@@ -6,7 +6,10 @@ import requests
 from pymavlink import mavutil
 import sentinel_client as sc
 
-# The simulator's second connection (TCP 5762). The first one (5760) is used by MAVProxy, which forwards the telemetry to ground station
+# The simulator's channel 0 (TCP 5762, see start_sitl.sh): ArduPilot accepts unsigned messages here,
+# so this script can hand over the signing key without signing its own messages
+# The simulator waits for this connection before it starts
+# MAVProxy uses channel 1 (TCP 5760), where signatures are checked, and forwards the telemetry to the ground station
 CONNECTION = "tcp:127.0.0.1:5762"
 
 # ArduCopter setting controlling drone autonomous behavior
@@ -21,6 +24,9 @@ AUTO_OPTIONS = 3
 #   RuntimeError               ground station did not activate the session
 # Any other error is a bug in the code and should stop the script
 HANDSHAKE_ERRORS = (requests.RequestException, OSError, ValueError, KeyError, RuntimeError)
+
+# MAVLink signing timestamps count 10 microsecond steps since 1 January 2015 (Unix time 1420070400)
+SIGNING_EPOCH = 1420070400
 
 def log(message):
     print(f"mission: {message}", flush=True)
@@ -50,6 +56,44 @@ def start_session():
         except HANDSHAKE_ERRORS as error:
             log(f"SENTINEL handshake failed ({type(error).__name__}: {error}), retrying in 2s")
         time.sleep(2)
+
+
+def enable_signing(link, session_key):
+    """
+    Give ArduPilot the session key. From then on it signs everything it sends and
+    drops unsigned messages on every channel except channel 0, this script's.
+
+    ArduPilot does not answer SETUP_SIGNING, so success is read from its heartbeats:
+    once they arrive signed, signing is on. If they don't, the mission must not start.
+    """
+    # The signing timestamp starts at the current time
+    timestamp = int((time.time() - SIGNING_EPOCH) * 100_000)
+    link.mav.setup_signing_send(link.target_system, link.target_component,
+                                list(session_key), timestamp)
+
+    # Heartbeats arrive once per second. Older, unsigned ones may still be waiting
+    # in the connection, so allow a few seconds for the first signed one
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        heartbeat = link.recv_match(type="HEARTBEAT", blocking=True, timeout=deadline - time.time())
+        if heartbeat is None:
+            break
+        # Only the flight controller (component 1) reports its own signing
+        if heartbeat.get_srcComponent() != 1:
+            continue
+        if heartbeat._header.incompat_flags & mavutil.mavlink.MAVLINK_IFLAG_SIGNED:
+            return
+    raise RuntimeError("ArduPilot did not switch on signing, the mission is not started")
+
+
+def disable_signing(link):
+    """
+    Switch signing off on ArduPilot: an all-zero key with timestamp 0 means "no signing".
+
+    Sent while disarmed (ArduPilot refuses key changes when armed) and before the revoke,
+    so the flight controller never keeps signing with a key the ground station has ended.
+    """
+    link.mav.setup_signing_send(link.target_system, link.target_component, [0] * 32, 0)
 
 
 def set_parameter(link, name, value):
@@ -236,28 +280,42 @@ def main():
 
     # 1. Connect to the simulated flight controller (waits until the simulator is up)
     link = connect()
-    log(f"connected to flight controller")
+    log("connected to flight controller")
 
     # 2. Initialize SENTINEL handshake
     session_key = start_session()
     log("SENTINEL session established")
-    # 3. Prepare the drone: ask for the status messages this script needs, and allow
-    #    arming and taking off in AUTO mode without a pilot
-    request_status_messages(link)
-    set_parameter(link, "AUTO_OPTIONS", AUTO_OPTIONS)
-    # 4. Upload the flight plan and make sure the drone stored all of it
-    count = upload_with_retries(link, path)
-    log(f"mission uploaded and stored ({count} items), waiting until the drone is ready to fly")
-    # 5. Wait for the pre-arm checks and the position estimate, then start the mission
-    wait_until_ready(link)
-    arm_in_auto(link)
+
+    # Steps 3 to 6 run before take-off. If one of them fails, the drone stays on the ground,
+    # so the session is ended instead of staying active without a flight
+    try:
+        # 3. Hand the session key to ArduPilot. It refuses a new key while armed, so this comes before arming
+        enable_signing(link, session_key)
+        log("MAVLink signing on, the flight controller signs its messages")
+        # 4. Prepare the drone: ask for the status messages this script needs, and allow
+        #    arming and taking off in AUTO mode without a pilot
+        request_status_messages(link)
+        set_parameter(link, "AUTO_OPTIONS", AUTO_OPTIONS)
+        # 5. Upload the flight plan and make sure the drone stored all of it
+        count = upload_with_retries(link, path)
+        log(f"mission uploaded and stored ({count} items), waiting until the drone is ready to fly")
+        # 6. Wait for the pre-arm checks and the position estimate, then start the mission
+        wait_until_ready(link)
+        arm_in_auto(link)
+    except RuntimeError:
+        log("mission not started, switching signing off and ending the SENTINEL session")
+        disable_signing(link)
+        end_session(session_key)
+        raise
     log("armed in AUTO, mission started")
 
-    # 6. Wait until the mission's LAND has finished and the drone disarmed itself
+    # 7. Wait until the mission's LAND has finished and the drone disarmed itself
     wait_until_landed(link)
     log("landed and disarmed, mission finished")
 
-    # 7. End the SENTINEL session
+    # 8. Switch signing off on the flight controller, then end the SENTINEL session
+    disable_signing(link)
+    log("MAVLink signing off")
     end_session(session_key)
     log("SENTINEL session revoked")
 
