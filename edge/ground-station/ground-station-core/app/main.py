@@ -47,8 +47,6 @@ from app.auth.handshake import (
 from app.auth.authorize import authorize_session
 from app.auth.db import initialise_sentinel_database, revoke_flight_session
 from app.telemetry import TelemetryState, run_telemetry_forever
-
-from cloud.gs_backend.events.alert import event
 from shared_logger.logger import setup_logger
 import logging
 
