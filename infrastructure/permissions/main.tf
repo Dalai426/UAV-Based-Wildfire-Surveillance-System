@@ -237,12 +237,7 @@ data "aws_iot_endpoint" "credential_provider" {
   endpoint_type = "iot:CredentialProvider"
 }
 
-# user for ground station cwAgent to write data validation failure logs to CloudWatch
-resource "aws_iam_user" "ground_station_cloudwatch" {
-  name = "${var.project_name}-ground-station-cloudwatch"
-}
-
-# policy to allow ground station to create log group, inspect existing logs, creating logs, write data validation failure logs, and set expiration to CloudWatch
+# Policy allowing the ground station role to write logs to CloudWatch.
 resource "aws_iam_policy" "ground_station_cloudwatch" {
   name = "${var.project_name}-ground-station-cloudwatch"
 
@@ -262,7 +257,7 @@ resource "aws_iam_policy" "ground_station_cloudwatch" {
   })
 }
 
-resource "aws_iam_user_policy_attachment" "ground_station_cloudwatch" {
-  user       = aws_iam_user.ground_station_cloudwatch.name
+resource "aws_iam_role_policy_attachment" "ground_station_cloudwatch" {
+  role       = aws_iam_role.iot_core_role.name
   policy_arn = aws_iam_policy.ground_station_cloudwatch.arn
 }
