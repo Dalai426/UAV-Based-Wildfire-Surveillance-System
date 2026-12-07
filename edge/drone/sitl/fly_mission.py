@@ -2,7 +2,9 @@ import json
 import sys
 import time
 
+import requests
 from pymavlink import mavutil
+import sentinel_client as sc
 
 # The simulator's second connection (TCP 5762). The first one (5760) is used by MAVProxy, which forwards the telemetry to ground station
 CONNECTION = "tcp:127.0.0.1:5762"
@@ -10,6 +12,15 @@ CONNECTION = "tcp:127.0.0.1:5762"
 # ArduCopter setting controlling drone autonomous behavior
 # bitmask -> 1 (allow arming) + 2 (allow takeoff) = 3
 AUTO_OPTIONS = 3
+
+# What a failed handshake can raise:
+#   requests.RequestException  ground station or gateway unreachable, timeout, HTTP error
+#   OSError                    certificate files missing or unreadable
+#   ValueError                 certificate or signature check failed, malformed answer
+#   KeyError                   field missing in the ground station's answer
+#   RuntimeError               ground station did not activate the session
+# Any other error is a bug in the code and should stop the script
+HANDSHAKE_ERRORS = (requests.RequestException, OSError, ValueError, KeyError, RuntimeError)
 
 def log(message):
     print(f"mission: {message}", flush=True)
@@ -24,6 +35,20 @@ def connect():
                 return link
         except OSError:
             pass   # simulator not started yet
+        time.sleep(2)
+
+
+def start_session():
+    """
+    SENTINEL handshake with the ground station, through the gateway.
+
+    Retries every 2 seconds until it works: the mission must not start without a session.
+    """
+    while True:
+        try:
+            return sc.establish_session()
+        except HANDSHAKE_ERRORS as error:
+            log(f"SENTINEL handshake failed ({type(error).__name__}: {error}), retrying in 2s")
         time.sleep(2)
 
 
@@ -172,24 +197,69 @@ def arm_in_auto(link):
         time.sleep(2)
 
 
+def wait_until_landed(link):
+    """
+    Wait until the drone has landed and disarmed itself.
+
+    The flight plan ends with LAND, and ArduCopter disarms on its own after touchdown.
+    """
+    while True:
+        heartbeat = link.recv_match(type="HEARTBEAT", blocking=True, timeout=5)
+        # No heartbeat for 5 seconds: keep waiting, a missing heartbeat does not mean landed
+        if heartbeat is None:
+            continue
+        # Only the flight controller (component 1) reports the drone's state
+        if heartbeat.get_srcComponent() != 1:
+            continue
+        if not heartbeat.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED:
+            return
+
+
+def end_session(session_key):
+    """
+    Revoke the SENTINEL session after the mission.
+
+    Retries every 2 seconds until it works, so the session does not stay active.
+    The revoke only talks to the network, so only network and HTTP errors are expected.
+    """
+    while True:
+        try:
+            sc.revokeSession(session_key)
+            return
+        except requests.RequestException as error:
+            log(f"SENTINEL revoke failed ({type(error).__name__}: {error}), retrying in 2s")
+        time.sleep(2)
+
+
 def main():
     path = sys.argv[1]   # the flight plan, e.g. /missions/flight.plan
 
     # 1. Connect to the simulated flight controller (waits until the simulator is up)
     link = connect()
-    log(f"connected, uploading {path}")
+    log(f"connected to flight controller")
 
-    # 2. Prepare the drone: ask for the status messages this script needs, and allow
+    # 2. Initialize SENTINEL handshake
+    session_key = start_session()
+    log("SENTINEL session established")
+    # 3. Prepare the drone: ask for the status messages this script needs, and allow
     #    arming and taking off in AUTO mode without a pilot
     request_status_messages(link)
     set_parameter(link, "AUTO_OPTIONS", AUTO_OPTIONS)
-    # 3. Upload the flight plan and make sure the drone stored all of it
+    # 4. Upload the flight plan and make sure the drone stored all of it
     count = upload_with_retries(link, path)
     log(f"mission uploaded and stored ({count} items), waiting until the drone is ready to fly")
-    # 4. Wait for the pre-arm checks and the position estimate, then start the mission
+    # 5. Wait for the pre-arm checks and the position estimate, then start the mission
     wait_until_ready(link)
     arm_in_auto(link)
     log("armed in AUTO, mission started")
+
+    # 6. Wait until the mission's LAND has finished and the drone disarmed itself
+    wait_until_landed(link)
+    log("landed and disarmed, mission finished")
+
+    # 7. End the SENTINEL session
+    end_session(session_key)
+    log("SENTINEL session revoked")
 
 
 if __name__ == "__main__":

@@ -354,7 +354,7 @@ def revokeSession(session: bytes):
         "drone_id": DRONE_ID,
         "session": base64.b64encode(session).decode("ascii"),
     }
-    response = requests.post(f"{GROUND_URL}/revoke/session", json=init_request)
+    response = requests.post(f"{GROUND_URL}/revoke/session", json=init_request, timeout=15)
     response.raise_for_status()
     handshake_response = response.json()
     print(handshake_response)
