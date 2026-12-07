@@ -48,6 +48,7 @@ from app.auth.authorize import authorize_session
 from app.auth.db import initialise_sentinel_database, revoke_flight_session
 from app.telemetry import TelemetryState, run_telemetry_forever
 
+from cloud.gs_backend.events.alert import event
 from shared_logger.logger import setup_logger
 import logging
 
@@ -271,6 +272,10 @@ async def save_evidence(request: CreateEvidence) -> Evidence:
     try:
         # Read the original detection time from the saved event.
         event = get_event(request.event_id)
+
+        if event is None:
+            raise ValueError(f"Event {request.event_id} not found")
+
         detection_time = DetectionEvent.model_validate_json(
             event["cloud_payload_json"]
         ).detection_time
