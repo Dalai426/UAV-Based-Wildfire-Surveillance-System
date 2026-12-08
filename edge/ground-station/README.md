@@ -24,8 +24,8 @@ Currently implemented:
 - events filled from the drone's telemetry at the detection time
 - fire episodes: one event per connected fire
 - drone authentication (Sentinel): certificate handshake that creates a flight session key, and session revocation (`/sentinel/handshake/init`, `/sentinel/handshake/complete`, `/revoke/session`)
-
-Signing the drone's telemetry with the session key is planned but not implemented yet.
+- gateway (nginx, port 8081): the only way into the ground station for these three endpoints
+- MAVLink 2 signing with the session key: the Core accepts only signed telemetry while a session is active
 
 ## Services
 
@@ -72,6 +72,7 @@ It currently:
 - calculates a SHA-256 integrity hash
 - supports evidence retries using the same evidence ID
 - receives the drone's telemetry (position, altitude, speed, attitude, battery, flight mode) on UDP 14551 and serves the latest values at `GET /telemetry/latest`
+- checks the telemetry's MAVLink signatures with the session key from the handshake and drops unsigned messages (switched on after `/sentinel/handshake/complete`, off after `/revoke/session`); after a restart it reads the active session's key from its database, so it never falls back to unsigned telemetry mid-flight (see `edge/drone/README.md`, Known Issues)
 
 `POST /events` receives detections from the inference service (detection time X and confidence) and turns them into events:
 
@@ -89,9 +90,22 @@ Video and telemetry are both timestamped on arrival at the ground station, with 
 - telemetry: when the Core receives a position
 - video: when inference reads the frame (X), shortly after MediaMTX receives it while inference keeps up with the stream; MediaMTX's recordings, from which the clip is cut, use the time MediaMTX received the video
 
-One clock means the drone's and the ground station's clocks never have to be compared. It is also the only option today: MAVSDK does not pass on the drone's own time with each position, and OpenCV does not expose the video's RTP timestamps.
+One clock means the drone's and the ground station's clocks never have to be compared. MAVSDK does not pass on the drone's own time with each position.
+
+The video's own capture time is available, though (tested 8 Dec 2026): the camera's ffmpeg sends it alongside the video (RTCP sender reports), MediaMTX keeps it with `useAbsoluteTimestamp: true` (off by default), and OpenCV returns it as `CAP_PROP_STREAM_OPEN_TIME_USEC` + `CAP_PROP_POS_MSEC`. Whether to use it depends on the delay measurement (see Roadmap).
 
 The remaining error is the difference between the two delays from the drone to the ground station: the video is encoded and buffered, the telemetry is sent directly. It has not been measured yet (see Roadmap).
+
+### Gateway
+
+The drone needs to reach three of the Core's endpoints for its SENTINEL session. The Core's port 8080 is not published, because it also serves `/events` and the telemetry. The gateway is the only door from outside:
+
+- nginx (`nginx-unprivileged`: runs as its own non-root user), published on port 8081
+- forwards exactly `/sentinel/handshake/init`, `/sentinel/handshake/complete` and `/revoke/session` to the Core
+- answers everything else with `404`, so `/events` and the rest of the API stay internal
+- its config, `gateway/default.conf`, is mounted read-only: even a compromised nginx cannot widen its own rules
+
+The gateway carries plain HTTP. The handshake is protected by its own signatures and encryption; the revoke is not (see Roadmap).
 
 ### Cloud Sync
 
@@ -218,6 +232,8 @@ ground-station/
 ├── compose.yml
 ├── mediamtx/
 │   └── mediamtx.yml
+├── gateway/
+│   └── default.conf
 ├── ground-station-core/
 │   ├── Dockerfile
 │   ├── requirements.txt
@@ -284,8 +300,10 @@ docker compose up -d --build
 Cloud Sync also needs the AWS settings in `.env` and the AWS IoT certificates. To run only the local pipeline, without the cloud:
 
 ```bash
-docker compose up -d --build media-server ground-station-core inference-service
+docker compose up -d --build media-server ground-station-core inference-service gateway
 ```
+
+The drone needs the gateway for its handshake; without it, the drone does not fly.
 
 Check that they are running:
 
@@ -474,6 +492,8 @@ CLOUD_CERTS_DIR=./data/cloud-certs-placeholder
 
 These are temporary development values.
 
+`DRONE_ID` must match `DRONE_ID` in the drone's `sitl/sentinel_client.py` (line 19): the Core uses it to restore the drone's signing key after a restart, and to name the drone in events.
+
 The stream key identifies the Media Server stream. It is not intended to be an authentication secret.
 
 Media recording behavior, retention, and related media settings are configured separately in the MediaMTX configuration.
@@ -481,6 +501,7 @@ Media recording behavior, retention, and related media settings are configured s
 ## Known Issues
 
 - **PyTorch is limited to 2 threads** (`TORCH_THREADS` in `inference-service/inference.py`). By default PyTorch uses every CPU core; for this small model that made predictions slower and took CPU time from video decoding, so inference fell behind the stream (MediaMTX "reader is too slow" warnings, decode errors, about 840 % CPU). With 2 threads it keeps up at about 90 % CPU. The Raspberry Pi 5 has only 4 cores, shared with MediaMTX, the Core and video decoding, so the value has to be measured again there; if the Pi still cannot keep up, lower `TARGET_FPS`.
+- **A Core restart more than a minute into a flight means no telemetry until landing.** The restarted Core signs again with the session key from its database, but drops the drone's messages as "timestamp more than a minute behind", because the Core's own messages don't reach the drone on Docker Desktop. Fake telemetry is still rejected. Details in `edge/drone/README.md`, Known Issues.
 
 ## Roadmap
 
@@ -496,7 +517,8 @@ Planned additions include:
 - if event exceeds length limit (20s): entire fire duration will still be stored locally and sent to the cloud or add more clips to the same event
 - store the current fire episode in SQLite: it is kept in memory, so a Core restart during a fire creates a second event for it
 - save the telemetry of the clip window (`telemetry.json`) next to each clip: the event only has the position at the detection time, while the drone moves about 100 m during a 10 s clip; inside the hashed evidence folder, footage and location data are also tamper-evident together
-- sign the drone's telemetry with the flight session key (MAVLink 2 signing) and reject unsigned telemetry; the handshake that creates the key exists already
+- revoke with an HMAC made with the session key, instead of sending the key itself over plain HTTP
+- session expiry on the ground side (time limit or no-traffic timeout), so a drone that crashes or loses power does not leave its session open
 - production transport and storage security
 
 These will be added incrementally as the local ground-station pipeline is completed and tested.
