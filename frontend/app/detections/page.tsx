@@ -36,11 +36,27 @@ export default function Home() {
         const data = await listDetections(token)
 
         if (!cancelled) {
-          setDetections(
-            data.filter(
-              (detection) => detection.status !== "Closed"
+          const statusPriority = {
+            Open: 0,
+            Verified: 1,
+            Closed: 2,
+          }
+
+          const sortedDetections = [...data].sort((a, b) => {
+            const statusDifference =
+              statusPriority[a.status] - statusPriority[b.status]
+
+            if (statusDifference !== 0) {
+              return statusDifference
+            }
+
+            return (
+              new Date(b.timestamp).getTime() -
+              new Date(a.timestamp).getTime()
             )
-          )
+          })
+
+          setDetections(sortedDetections)
         }
       } catch (error) {
         if (!cancelled) {
@@ -106,19 +122,26 @@ export default function Home() {
                 <CardHeader>
                   <div className="flex items-center justify-between gap-4">
                     <CardTitle className="break-all text-lg">
-                      {detection.id}
+                      INC. {detection.id.slice(0, 4).toUpperCase()}
                     </CardTitle>
 
                     {detection.status === "Open" ? (
                       <Badge variant="destructive">
                         Open
                       </Badge>
-                    ) : (
+                    ) : detection.status === "Verified" ? (
                       <Badge
                         variant="outline"
                         className="border-green-200 bg-green-50 text-green-700"
                       >
                         Verified
+                      </Badge>
+                    ) : (
+                      <Badge
+                        variant="outline"
+                        className="border-slate-200 bg-slate-100 text-slate-600"
+                      >
+                        Closed
                       </Badge>
                     )}
                   </div>
@@ -129,15 +152,17 @@ export default function Home() {
                     <div className="grid gap-4 sm:grid-cols-3">
                       <div>
                         <p className="text-sm text-slate-500">
-                          Time
+                          Timestamp
                         </p>
 
                         <p className="mt-1 font-medium text-slate-900">
-                          {new Date(
-                            detection.timestamp
-                          ).toLocaleTimeString([], {
+                          {new Date(detection.timestamp).toLocaleString("en-GB", {
+                            day: "2-digit",
+                            month: "2-digit",
+                            year: "numeric",
                             hour: "2-digit",
                             minute: "2-digit",
+                            hour12: false,
                           })}
                         </p>
                       </div>
@@ -148,7 +173,7 @@ export default function Home() {
                         </p>
 
                         <p className="mt-1 font-medium text-slate-900">
-                          {detection.confidence}%
+                          {detection.confidence.toFixed(2)}%
                         </p>
                       </div>
 
@@ -158,7 +183,7 @@ export default function Home() {
                         </p>
 
                         <p className="mt-1 font-medium text-slate-900">
-                          {detection.latitude}, {detection.longitude}
+                          {detection.latitude.toFixed(4)}, {detection.longitude.toFixed(4)}
                         </p>
                       </div>
                     </div>

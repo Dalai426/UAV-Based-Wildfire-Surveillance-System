@@ -115,7 +115,7 @@ export default function DetectionPage() {
         <div className="mt-6 flex items-center justify-between gap-4">
           <div className="min-w-0">
             <h2 className="break-words text-3xl font-bold">
-              Detection {detection.id}
+              Detection INC. {detection.id.slice(0, 4).toUpperCase()}
             </h2>
 
             <p className="mt-2 text-slate-500">

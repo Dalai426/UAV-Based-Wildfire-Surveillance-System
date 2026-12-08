@@ -22,6 +22,9 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
 
+import { closeDetection, ApiError } from "@/lib/api"
+import { getApiToken } from "@/lib/auth-token"
+
 type DetectionInfoProps = {
   id: string
   timestamp: string
@@ -59,25 +62,56 @@ const mapUrl =
   `&layer=mapnik` +
   `&marker=${latitude},${longitude}`
 
-  async function handleCloseIncident() {
-    setIsClosing(true)
-    setCloseError("")
+async function handleCloseIncident() {
+  if (isClosing) return
 
-    try {
-      await new Promise((resolve) => setTimeout(resolve, 700))
+  setIsClosing(true)
+  setCloseError("")
 
-      setStatus("Closed")
-      onStatusChange("Closed")
-    } catch (error) {
-      console.error("Error closing incident:", error)
+  try {
+    const token = await getApiToken()
 
-      setCloseError(
-        "The incident could not be closed. Please try again."
-      )
-    } finally {
-      setIsClosing(false)
+    await closeDetection(id, token)
+
+    setStatus("Closed")
+    onStatusChange("Closed")
+
+  } catch (error) {
+    console.error("Failed to close incident:", error)
+
+    if (error instanceof ApiError) {
+      switch (error.status) {
+        case 400:
+          setCloseError("Invalid close incident request.")
+          break
+
+        case 401:
+          setCloseError("Your session may have expired. Please sign in again.")
+          break
+
+        case 403:
+          setCloseError("You are not authorized to close this incident.")
+          break
+
+        case 404:
+          setCloseError("The incident could not be found.")
+          break
+
+        case 409:
+          setCloseError("The incident cannot be closed in its current state. Refresh the page.")
+          break
+
+        default:
+          setCloseError("Unable to close the incident. Please try again.")
+      }
+    } else {
+      setCloseError("Unable to close the incident. Please try again.")
     }
+
+  } finally {
+    setIsClosing(false)
   }
+}
 
   return (
     <div className="mt-6 grid gap-6 md:grid-cols-2">
@@ -113,7 +147,7 @@ const mapUrl =
             </p>
 
             <p className="font-medium text-slate-900">
-              {confidence}%
+              {confidence.toFixed(2)}%
             </p>
           </div>
 
@@ -155,7 +189,7 @@ const mapUrl =
               </p>
 
               <p className="font-medium text-slate-900">
-                {latitude}
+                {latitude.toFixed(4)}
               </p>
             </div>
 
@@ -165,7 +199,7 @@ const mapUrl =
               </p>
 
               <p className="font-medium text-slate-900">
-                {longitude}
+                {longitude.toFixed(4)}
               </p>
             </div>
           </CardContent>
