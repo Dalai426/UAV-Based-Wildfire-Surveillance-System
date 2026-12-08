@@ -1,6 +1,7 @@
 {
   "agent": {
-    "run_as_user": "root"
+    "run_as_user": "root",
+    "region": "eu-north-1"
   },
   "logs": {
     "logs_collected": {
