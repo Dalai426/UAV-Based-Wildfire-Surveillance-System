@@ -134,6 +134,8 @@ services:
       surveillance_net:
         ipv4_address: 172.20.0.13
     environment:
+      SERVICE_NAME: cloud-sync
+
       CLOUD_API_BASE_URL: ${CLOUD_API_BASE_URL}
       AWS_REGION: ${AWS_REGION}
       IOT_CREDENTIALS_ENDPOINT: ${IOT_CREDENTIALS_ENDPOINT}
@@ -158,21 +160,39 @@ services:
       # Logs
       - ./data/logs:/data/logs
 
+  cred-refresher:
+    build:
+      context: ./cwAgent
+      dockerfile_inline: |
+        FROM alpine:3.20
+        RUN apk add --no-cache curl jq
+    restart: unless-stopped
+    command: ["sh", "/refresh.sh"]
+    environment:
+      CRED_ENDPOINT: ${IOT_CREDENTIALS_ENDPOINT}
+    volumes:
+      - ./cwAgent/refresh.sh:/refresh.sh:ro
+      - ${CLOUD_CERTS_DIR:?Set CLOUD_CERTS_DIR in .env}:/certs:ro
+      - aws-creds:/creds
+
   cloudwatch-agent:
     image: amazon/cloudwatch-agent:latest
     restart: unless-stopped
-
+    depends_on:
+      - cred-refresher
     environment:
       AWS_REGION: ${AWS_REGION}
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
-
     volumes:
-      - ./cwAgent/config.json:/etc/cwagentconfig.json:ro
-      - ./data/logs:/logs:ro
+          - aws-creds:/root/.aws:ro
+          - ./cwAgent/config.json:/etc/cwagentconfig:ro
+          - ./data/logs:/logs:ro
+
 networks:
   surveillance_net:
     driver: bridge
     ipam:
       config:
         - subnet: 172.20.0.0/24
+
+volumes:
+  aws-creds:

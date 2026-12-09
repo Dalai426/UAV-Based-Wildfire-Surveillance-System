@@ -111,28 +111,46 @@ while True:
         if len(fireFrames) >= CONFIRM_MIN:
             # X is the oldest fire frame in the window: when the fire was first seen
             detectionTime, confidence = fireFrames[0]
-            log.info(
-                "detection delivered",
-                extra={
-                    "ctx": {
-                        "frame_count": frameCount,
-                        "confidence": confidence,
-                        "detection_time": detectionTime.isoformat(),
-                    }
-                },
-            )
+            log.info("fire detected", extra={"ctx": {"frame_count": frameCount, "confidence": confidence, "detection_time": detectionTime.isoformat()}})
             # Report the detection; the Core picks the clip and the drone's position at X
-            response = requests.post(
-                "http://ground-station-core:8080/events",
-                json={
-                    "detection_time": detectionTime.isoformat(),
-                    "confidence_percent": confidence * 100,
-                },
-            )
-            log.info(
-                "event details",
-                extra={"ctx": {"status": response.status_code, "text": response.text}},
-            )
+            payload = {
+                "detection_time": detectionTime.isoformat(),
+                "confidence_percent": confidence * 100,
+            }
+            eventContext = {
+                "frame_count": frameCount,
+                "detection_time": payload["detection_time"],
+            }
+            try:
+                response = requests.post(
+                    "http://ground-station-core:8080/events",
+                    json=payload,
+                    timeout=5,
+                )
+                response.raise_for_status()
+                log.info("event details", extra={"ctx": {"status": response.status_code, "text": response.text}})
+            except requests.exceptions.Timeout:
+                log.warning("Timed out sending event", extra={"ctx": eventContext})
+            except requests.exceptions.ConnectionError:
+                log.warning("Ground station unreachable", extra={"ctx": eventContext})
+            except requests.exceptions.HTTPError as e:
+                log.error(
+                    "Server rejected event",
+                    extra={
+                        "ctx": {
+                            **eventContext,
+                            "status": e.response.status_code,
+                            "response": e.response.text,
+                        }
+                    },
+                )
+            except requests.exceptions.RequestException:
+                log.exception(
+                    "Unexpected request failure",
+                    extra={"ctx": eventContext},
+                )
+
+
 
 
 cap.release()

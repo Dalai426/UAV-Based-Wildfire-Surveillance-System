@@ -1,0 +1,4 @@
+[credentials]
+  shared_credential_profile = "AmazonCloudWatchAgent"
+  shared_credential_file = "/creds/credentials"
+ 

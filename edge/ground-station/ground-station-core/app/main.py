@@ -686,40 +686,51 @@ def is_trusted_ip(client_ip: str) -> bool:
 
 @app.post("/auth/mediamtx")
 async def mediamtx_auth(request: Request):
+    client_ip = None
+    drone_id = None
     try:
         data = await request.json()
         client_ip = data.get("ip", "")
         if client_ip and is_trusted_ip(client_ip):
-            log.info(f"Trusted service {client_ip}")
+            log.info(
+                "MediaMTX trusted service authenticated",
+                extra={"ctx": {"client_ip": client_ip}},
+            )
             return {"message": f"Trusted service {client_ip}"}
         drone_id = data.get("user")
         session_key = data.get("password")
         if not drone_id or not session_key:
-            log.warning(
-                "Authentication failed: missing credentials",
-                extra={"ctx": {"data": data}},
-            )
             raise ValueError("Missing drone credentials")
-        resp = authorize_session(
+        authorize_session(
             drone_id,
             session=base64.b64decode(
                 session_key,
                 validate=True,
             ),
         )
+        log.info(
+            "MediaMTX drone authenticated",
+            extra={"ctx": {"client_ip": client_ip, "drone_id": drone_id}},
+        )
         return {"message": "Authentication successful"}
     except ValueError as exc:
         log.warning(
-            "Authentication failed: invalid credentials",
-            extra={"ctx": {"err": str(exc)}},
+            "MediaMTX authentication rejected",
+            extra={
+                "ctx": {
+                    "client_ip": client_ip,
+                    "drone_id": drone_id,
+                    "error_type": type(exc).__name__,
+                }
+            },
         )
         raise HTTPException(
             status_code=401, detail="Invalid drone credentials"
         ) from exc
     except Exception as exc:
-        log.error(
-            "Authentication service error",
-            extra={"ctx": {"err": str(exc)}},
+        log.exception(
+            "MediaMTX authentication service error",
+            extra={"ctx": {"client_ip": client_ip, "drone_id": drone_id}},
         )
         raise HTTPException(
             status_code=500, detail="Authentication service error"

@@ -13,7 +13,7 @@ from shared_logger.logger import setup_logger
 
 
 def main() -> None:
-    setup_logger(level=logging.INFO, file_level=logging.WARNING)
+    setup_logger(level=logging.INFO, file_level=logging.INFO)
 
     # The IoT credentials endpoint uses mutual TLS:
     # we verify the server and authenticate with our device certificate.
