@@ -8,7 +8,6 @@ services:
     image: bluenviron/mediamtx:1
     restart: unless-stopped
     user: "10004:10004"
-
     networks:
       surveillance_net:
         ipv4_address: 172.20.0.10
@@ -36,7 +35,7 @@ services:
     build:
       context: ./
       dockerfile: inference-service/Dockerfile
-
+    image: ground-station-inference-service:latest
     restart: unless-stopped
     depends_on:
       - media-server
@@ -67,7 +66,7 @@ services:
     build:
       context: .
       dockerfile: ground-station-core/Dockerfile
-
+    image: ground-station-core:latest
     restart: unless-stopped
 
     # Start MediaMTX before starting the Core
@@ -128,6 +127,8 @@ services:
   cloud-sync:
     build:
       context: .
+      dockerfile: cloud-sync/Dockerfile
+    image: ground-station-cloud-sync:latest
     restart: unless-stopped
     networks:
       surveillance_net:

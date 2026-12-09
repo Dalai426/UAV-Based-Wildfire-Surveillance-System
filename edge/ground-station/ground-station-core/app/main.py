@@ -30,7 +30,7 @@ from app.db import (
     mark_evidence_ready,
 )
 
-from app.evidence import create_evidence
+from app.evidence import EvidenceUnavailableError, create_evidence
 
 from app.models.evidence import CreateEvidence, Evidence
 from app.models.events import CreateEventRequest, DetectionEvent
@@ -47,7 +47,6 @@ from app.auth.handshake import (
 from app.auth.authorize import authorize_session
 from app.auth.db import initialise_sentinel_database, revoke_flight_session
 from app.telemetry import TelemetryState, run_telemetry_forever
-
 from shared_logger.logger import setup_logger
 import logging
 
@@ -168,7 +167,8 @@ async def start_telemetry_receiver():
     telemetry_task = asyncio.create_task(run_telemetry_forever(telemetry_state))
     telemetry_task.add_done_callback(_on_telemetry_done)
 
-# callback that catches crashes or unexpected exits 
+
+# callback that catches crashes or unexpected exits
 def _on_telemetry_done(task: asyncio.Task):
     if task.cancelled():
         return
@@ -214,15 +214,18 @@ async def log_http_exception(request: Request, exc: HTTPException):
     log.log(
         level,
         "http error",
-        extra={"ctx": {
-            "path": request.url.path,
-            "method": request.method,
-            "client": request.client.host if request.client else None,
-            "status": exc.status_code,
-            "detail": exc.detail,
-        }},
+        extra={
+            "ctx": {
+                "path": request.url.path,
+                "method": request.method,
+                "client": request.client.host if request.client else None,
+                "status": exc.status_code,
+                "detail": exc.detail,
+            }
+        },
     )
     return await http_exception_handler(request, exc)
+
 
 @app.exception_handler(ValidationError)
 async def log_internal_validation(request: Request, exc: ValidationError):
@@ -261,22 +264,31 @@ async def log_unhandled_exception(request: Request, exc: Exception):
     )
 
 
-
 async def save_evidence(request: CreateEvidence) -> Evidence:
     """Create evidence and report failures with IDs for retry."""
     ctx = {"event_id": request.event_id, "evidence_id": request.evidence_id}
     try:
-        # Download the requested footage and save the video
-        # and metadata. Returns a completed Evidence model
-        evidence = await create_evidence(request)
+        # Read the original detection time from the saved event.
+        event = get_event(request.event_id)
+
+        if event is None:
+            raise ValueError(f"Event {request.event_id} not found")
+
+        detection_time = DetectionEvent.model_validate_json(
+            event["cloud_payload_json"]
+        ).detection_time
+
+        # Download the footage and save the video and metadata.
+        # Returns a completed Evidence model.
+        evidence = await create_evidence(request, detection_time)
 
         # Store the file details and mark this evidence ready
         mark_evidence_ready(evidence)
         log.info("evidence ready", extra={"ctx": ctx})
         return evidence
 
-    except httpx.HTTPError as exc:
-        # MediaMTX was unavailable or rejected the request
+    except (httpx.HTTPError, EvidenceUnavailableError) as exc:
+        # MediaMTX could not supply footage for this detection.
         log.exception("MediaMTX evidence retrieval failed", extra={"ctx": ctx})
         mark_evidence_failed(request.evidence_id)
 
@@ -329,6 +341,7 @@ async def fetch_evidence_later(request: CreateEvidence):
             },
         )
         mark_evidence_failed(request.evidence_id)
+
 
 @app.post("/events")
 async def create_event(
@@ -432,7 +445,9 @@ async def create_event(
                 "evidence_id": evidence_id,
                 "confidence_percent": request.confidence_percent,
                 "detection_time": detection_time.isoformat(),
-                "telemetry_distance_s": round(float(distance_s), 3),
+                "telemetry_distance_s": (
+                    None if distance_s is None else round(float(distance_s), 3)
+                ),
             }
         },
     )
@@ -462,7 +477,9 @@ async def create_event(
         "new_event": True,
         "evidence_id": evidence_id,
         "evidence_status": "pending",
-        "telemetry_distance_s": round(float(distance_s), 3),
+        "telemetry_distance_s": (
+            None if distance_s is None else round(float(distance_s), 3)
+        ),
     }
 
 
@@ -600,7 +617,7 @@ async def finish_handshake(request: HandshakeCompleteRequest):
             "session established",
             extra={"ctx": {"drone_id": result["drone_id"]}},
         )
-        
+
         return {
             "status": "authenticated",
             "message": "SENTINEL session established",
@@ -631,7 +648,7 @@ async def missionComplete(request: RevokeRequest):
         revoke_flight_session(request.drone_id)
 
         log.info("session revoked", extra={"ctx": {"drone_id": request.drone_id}})
-        
+
         return {
             "status": "revoked",
             "message": "SENTINEL session revoked",

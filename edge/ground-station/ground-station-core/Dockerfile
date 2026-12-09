@@ -7,6 +7,10 @@ WORKDIR /app
 # Copy dependencies separately so Docker can cache this layer
 COPY ground-station-core/requirements.txt .
 
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+
 # Install Python dependencies
 RUN pip install --no-cache-dir -r requirements.txt
 

@@ -15,20 +15,12 @@ import requests
 log = setup_logger(name="inference-service", level=logging.INFO)
 
 
-
 URL = os.environ["RTSP_URL"]
-#print("url: ", URL, flush=True)
+# print("url: ", URL, flush=True)
 
-cap = cv2.VideoCapture(URL)
-
-while not cap.isOpened():
-    log.warning("Could not open video stream. Retrying in 5 seconds")
-    time.sleep(5)
-    cap = cv2.VideoCapture(URL)
 
 net = CustomModel(weights_path=os.environ["MODEL_WEIGHTS_PATH"])
 
-streamFps = cap.get(cv2.CAP_PROP_FPS)
 TARGET_FPS = 5
 
 # A frame counts as fire when the model's probability is above this
@@ -47,6 +39,7 @@ skippedFramesCount = 0
 # The last predictions as (grab time, probability)
 recent = deque(maxlen=CONFIRM_WINDOW)
 
+
 def openStream(url):
     # With a list of settings, OpenCV also needs the backend (FFmpeg reads RTSP)
     return cv2.VideoCapture(
@@ -60,6 +53,17 @@ def openStream(url):
         ],
     )
 
+
+cap = openStream(URL)
+while not cap.isOpened():
+    log.warning("Could not open video stream. Retrying in 5 seconds")
+    time.sleep(5)
+    cap = openStream(URL)
+
+print("Stream opened:", cap.isOpened())
+streamFps = cap.get(cv2.CAP_PROP_FPS)
+
+
 while True:
     grabbed = cap.grab()
     # Detection time X: when this frame was read from the stream,
@@ -68,9 +72,11 @@ while True:
 
     if not grabbed:
         log.warning("Failed to capture frame")
-        time.sleep(5)
+        time.sleep(1)
         cap.release()
         cap = openStream(URL)
+        # Reconnected stream may have a different FPS
+        streamFps = cap.get(cv2.CAP_PROP_FPS)
         # Forget frames from before the outage, so X cannot come from them
         recent.clear()
         continue
@@ -80,21 +86,25 @@ while True:
     if frameCount % (streamFps // TARGET_FPS) == 0:
         ret, frame = cap.retrieve()
         if not ret:
-            log.warning("Failed to retrieve frame", extra={"ctx": {"skipped": skippedFramesCount}})
+            log.warning(
+                "Failed to retrieve frame",
+                extra={"ctx": {"skipped": skippedFramesCount}},
+            )
 
             skippedFramesCount += 1
             if skippedFramesCount >= MAX_SKIPPED_FRAMES:
                 log.error("Too many skipped frames, reconnecting")
                 cap.release()
                 cap = openStream(URL)
+                streamFps = cap.get(cv2.CAP_PROP_FPS)
                 skippedFramesCount = 0
                 # Forget frames from before the outage, so X cannot come from them
                 recent.clear()
             continue
-
+        log.info("Retrieved a frame")
         skippedFramesCount = 0
         probability = net.predict(frame)
-        #timestamp = cap.get(cv2.CAP_PROP_POS_MSEC)
+        # timestamp = cap.get(cv2.CAP_PROP_POS_MSEC)
         recent.append((grabTime, probability))
         fireFrames = [(t, p) for t, p in recent if p > FIRE_THRESHOLD]
 
