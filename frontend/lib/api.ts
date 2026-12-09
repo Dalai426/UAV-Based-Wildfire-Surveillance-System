@@ -14,12 +14,14 @@ type ApiIncident = {
   status: "active" | "verified" | "closed"
   closed_by: string | null
   closed_at: string | null
+  footage_url?: string | null
 }
 
 // The page's Detection type, plus who closed it and when
 export type DetectionWithClosure = Detection & {
   closedBy: string | null
   closedAt: string | null
+  footageUrl: string | null
 }
 
 const STATUS: Record<ApiIncident["status"], Detection["status"]> = {
@@ -46,6 +48,7 @@ export function toDetection(i: ApiIncident): DetectionWithClosure {
     status: STATUS[i.status],
     closedBy: i.closed_by,
     closedAt: i.closed_at,
+    footageUrl: i.footage_url ?? null,
   }
 }
 

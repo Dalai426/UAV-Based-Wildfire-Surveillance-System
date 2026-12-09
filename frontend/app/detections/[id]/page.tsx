@@ -7,6 +7,7 @@ import Link from "next/link"
 import { Badge } from "@/components/ui/badge"
 import { DashboardHeader } from "@/components/dashboard/header"
 import { DetectionInfo } from "@/components/dashboard/detection-info"
+import { FootagePlayer } from "@/components/dashboard/footage-player"
 
 import {
   Card,
@@ -145,9 +146,7 @@ export default function DetectionPage() {
           </CardHeader>
 
           <CardContent>
-            <div className="flex aspect-video items-center justify-center rounded-xl bg-slate-900 text-white">
-              Video will appear here
-            </div>
+            <FootagePlayer footageUrl={detection.footageUrl} />
           </CardContent>
         </Card>
 
