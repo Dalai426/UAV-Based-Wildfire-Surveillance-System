@@ -42,4 +42,8 @@ resource "aws_instance" "bastion" {
   ]
   key_name                    = aws_key_pair.bastion.key_name
   associate_public_ip_address = true
+
+  lifecycle {
+    ignore_changes = [ami]
+  }
 }
