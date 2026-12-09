@@ -249,6 +249,7 @@ resource "aws_iam_policy" "ground_station_cloudwatch" {
         "logs:CreateLogGroup",
         "logs:CreateLogStream",
         "logs:PutLogEvents",
+        "logs:DescribeLogGroups",
         "logs:DescribeLogStreams",
         "logs:PutRetentionPolicy"
       ]

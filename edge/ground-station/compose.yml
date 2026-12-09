@@ -133,6 +133,8 @@ services:
       surveillance_net:
         ipv4_address: 172.20.0.13
     environment:
+      SERVICE_NAME: cloud-sync
+
       CLOUD_API_BASE_URL: ${CLOUD_API_BASE_URL}
       AWS_REGION: ${AWS_REGION}
       IOT_CREDENTIALS_ENDPOINT: ${IOT_CREDENTIALS_ENDPOINT}
@@ -155,7 +157,7 @@ services:
       - ${CLOUD_CERTS_DIR:?Set CLOUD_CERTS_DIR in .env with an absolute path to the local certificate directory}:/certs:ro
 
       # Logs
-      - ./data/logs:/data/logs:ro
+      - ./data/logs:/data/logs
 
   cred-refresher:
     build:
