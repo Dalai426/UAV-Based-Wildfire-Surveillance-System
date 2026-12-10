@@ -124,6 +124,25 @@ services:
         - action: rebuild
           path: ./ground-station-core
 
+  # Gateway for drone and Core exchange: forwards only SENTINEL endpoints
+  gateway:
+    image: nginxinc/nginx-unprivileged:stable-alpine
+    restart: unless-stopped
+    # nginx has its own non-root user (uid 101)
+
+    # nginx gateway looks up Core at start-up
+    depends_on:
+      - ground-station-core
+    networks:
+      surveillance_net:
+        ipv4_address: 172.20.0.14
+    volumes:
+      # Which paths are forwarded, read-only
+      - ./gateway/default.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      # The drone's handshake and revoke requests
+      - "8081:8081"
+
   cloud-sync:
     build:
       context: .

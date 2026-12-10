@@ -42,7 +42,7 @@ print_progress() {
 #
 # Warnings and errors still go to stderr, straight into the log
 # If ffmpeg fails, "set -o pipefail" makes the whole pipe fail, so the script exits with an
-# error and Docker restarts the camera (restart: on-failure in compose.yml)
+# error and camera_control.py starts it again after 2 seconds while the drone is armed
 ffmpeg -hide_banner -loglevel warning -nostats -progress pipe:1 -stats_period 5 \
     -re -i "$VIDEO" \
     -map 0:v:0 -r 30 \
