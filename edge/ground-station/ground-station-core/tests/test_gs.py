@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app import main  
 T0 = datetime(2026, 12, 11, 8, 0, 0, tzinfo=timezone.utc)
-GOOD = {"lat": 55.767, "lon": 12.383, "vel_north_m_s": 3.0,
+TEL = {"lat": 55.767, "lon": 12.383, "vel_north_m_s": 3.0,
         "vel_east_m_s": 4.0, "battery_pct": 98.0, "alt_rel_home_m": 37.4}
 
 
@@ -25,7 +25,7 @@ def client(monkeypatch):
 
     monkeypatch.setattr(main, "fetch_evidence_later", no_fetch)
     monkeypatch.setattr(main.telemetry_state, "position_at",
-                        lambda ts: (GOOD, 0.1))
+                        lambda ts: (TEL, 0.1))
     c = TestClient(main.app)  
     c.saved = saved
     return c
@@ -57,7 +57,7 @@ def test_naive_timestamp_rejected(client):
     assert r.status_code == 400 and not client.saved
 
 
-@pytest.mark.parametrize("telemetry", [None, {**GOOD, "lat": 0, "lon": 0}])
+@pytest.mark.parametrize("telemetry", [None, {**TEL, "lat": 0, "lon": 0}])
 def test_no_usable_position_creates_no_event(client, monkeypatch, telemetry):
     monkeypatch.setattr(main.telemetry_state, "position_at",
                         lambda ts: (telemetry, None))
@@ -74,7 +74,7 @@ def test_event_values_computed_from_telemetry(client):
 
 
 def test_missing_values_use_safe_defaults(client, monkeypatch):
-    tel = {**GOOD, "alt_rel_home_m": -0.3, "battery_pct": None,
+    tel = {**TEL, "alt_rel_home_m": -0.3, "battery_pct": None,
            "vel_north_m_s": None, "vel_east_m_s": None}
     monkeypatch.setattr(main.telemetry_state, "position_at",
                         lambda ts: (tel, 0.1))
