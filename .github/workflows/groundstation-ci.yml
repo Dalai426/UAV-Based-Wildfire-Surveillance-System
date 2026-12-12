@@ -20,6 +20,53 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Core and test dependencies
+        working-directory: edge/ground-station/ground-station-core
+        run: python -m pip install -r requirements.txt pytest
+
+      - name: Generate test certificates
+        run: |
+          cert_dir="$RUNNER_TEMP/gs-test-certs"
+          mkdir -p "$cert_dir"
+          openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout "$cert_dir/ca.key" \
+            -out "$cert_dir/ca.pem" \
+            -days 1 \
+            -subj "/CN=CI Test CA"
+          openssl req -newkey rsa:2048 -nodes \
+            -keyout "$cert_dir/gs.key" \
+            -out "$cert_dir/gs.csr" \
+            -subj "/CN=CI Test Ground Station"
+          openssl x509 -req \
+            -in "$cert_dir/gs.csr" \
+            -CA "$cert_dir/ca.pem" \
+            -CAkey "$cert_dir/ca.key" \
+            -CAcreateserial \
+            -out "$cert_dir/gs.pem" \
+            -days 1 \
+            -sha256
+
+      - name: Run Core tests
+        working-directory: edge/ground-station/ground-station-core
+        env:
+          DRONE_ID: ci-drone
+          STREAM_KEY: ci-stream
+          DATABASE_PATH: /tmp/ground-station-test.db
+          MEDIAMTX_PLAYBACK_URL: http://localhost:9996
+          EVIDENCE_DIR: ${{ runner.temp }}/gs-test-evidence
+          CA_CERT_PATH: ${{ runner.temp }}/gs-test-certs/ca.pem
+          GS_CERT_PATH: ${{ runner.temp }}/gs-test-certs/gs.pem
+          GS_KEY_PATH: ${{ runner.temp }}/gs-test-certs/gs.key
+          PYTHONPATH: ${{ github.workspace }}/edge/ground-station
+          SERVICE_NAME: ground-station-core
+          LOG_DIR: ${{ runner.temp }}/gs-test-logs
+        run: python -m pytest -v tests
+
       # 2. Build the Docker Compose
       - name: Build Docker Compose
         working-directory: edge/ground-station

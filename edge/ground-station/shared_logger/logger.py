@@ -4,7 +4,7 @@ from logging.handlers import RotatingFileHandler
 
 
 SERVICE_NAME = os.getenv("SERVICE_NAME")
-LOG_DIR = "/data/logs"
+LOG_DIR = os.getenv("LOG_DIR", "/data/logs")
 
 class LogFormatter(logging.Formatter):
     def format(self, record):
