@@ -14,9 +14,18 @@ services:
       # Where to send the telemetry
       GROUND_HOST: ${GROUND_HOST:?set GROUND_HOST in .env}
 
+      # The drone's SENTINEL certificate, its private key and the CA certificate (mounted below)
+      DRONE_CERT_PATH: /certs/certificate.pem
+      DRONE_KEY_PATH: /certs/private.pem
+      CA_CERT_PATH: /certs/ca_certificate.pem
+
     # necessary for Raspberry Pi later
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+    volumes:
+      # Certificates stay out of the image, read-only
+      - ./certs:/certs:ro
 
     networks:
       - drone-net
@@ -59,3 +68,7 @@ services:
 networks:
   # The drone's own network
   drone-net:
+  # no overlapping with GS network
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

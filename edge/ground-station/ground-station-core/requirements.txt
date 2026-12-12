@@ -8,9 +8,10 @@ uvicorn[standard]
 # Used by Core to call the MediaMTX playback API
 httpx
 
-# MAVLink library for talking to the drone
-# Used by Core to receive the drone's telemetry
-mavsdk>=4,<5
+# MAVLink library for talking to the drone and signing
+# Used by Core to receive the drone's telemetry and check its signatures
+# 4.3 or newer: older 4.x versions have no enable_signing and would only fail at the first handshake
+mavsdk>=4.3,<5
 
 # Validates and structures data using Python type hints.
 pydantic

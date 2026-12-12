@@ -53,7 +53,8 @@ RUN apt-get update \
 # MAVProxy needs pymavlink (MAVLink), pyserial (imported at start) and pexpect (used by
 # sim_vehicle.py). --no-deps skips MAVProxy's map and graph libraries, which made the
 # image 1.75 GB and are never used without a screen
-RUN pip3 install --no-cache-dir pymavlink pyserial pexpect \
+# sentinel_client.py needs requests (HTTP to the gateway) and cryptography (certificates, RSA, HKDF)
+RUN pip3 install --no-cache-dir pymavlink pyserial pexpect requests cryptography \
     && pip3 install --no-cache-dir --no-deps MAVProxy
 
 # The simulator runs as a normal user, not as root
@@ -70,6 +71,9 @@ COPY start_sitl.sh /usr/local/bin/start_sitl.sh
 COPY --chown=root:drone --chmod=0640 flight.plan /missions/flight.plan
 RUN chown root:drone /missions && chmod 0750 /missions
 COPY fly_mission.py /usr/local/bin/fly_mission.py
+
+# The SENTINEL handshake and revoke, next to fly_mission.py so it can import it
+COPY sentinel_client.py /usr/local/bin/sentinel_client.py
 
 # Mavic Air battery drain. It goes in the working folder: the simulator only loads relative paths
 COPY mavic-battery.json /ardupilot/ArduCopter/mavic-battery.json

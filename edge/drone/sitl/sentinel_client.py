@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives import serialization
 
 DRONE_ID = "550e8400-e29b-41d4-a716-446655440000"
 
-GROUND_URL = f"http://{os.environ['GROUND_HOST'].rstrip('/')}:8080"
+GROUND_URL = f"http://{os.environ['GROUND_HOST'].rstrip('/')}:8081"
 
 DRONE_CERT_PATH = os.environ["DRONE_CERT_PATH"]
 DRONE_KEY_PATH = os.environ["DRONE_KEY_PATH"]
@@ -354,7 +354,7 @@ def revokeSession(session: bytes):
         "drone_id": DRONE_ID,
         "session": base64.b64encode(session).decode("ascii"),
     }
-    response = requests.post(f"{GROUND_URL}/revoke/session", json=init_request)
+    response = requests.post(f"{GROUND_URL}/revoke/session", json=init_request, timeout=15)
     response.raise_for_status()
     handshake_response = response.json()
     print(handshake_response)
