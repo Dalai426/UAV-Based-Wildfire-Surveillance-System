@@ -21,6 +21,7 @@ MANIFEST_PATH = VALIDATION_DIR / "validation_manifest.json"
 VIDEO_DIR = REPO_DIR / "edge" / "drone" / "videos"
 DRONE_COMPOSE = REPO_DIR / "edge" / "drone" / "compose.yml"
 GROUND_STATION_COMPOSE = REPO_DIR / "edge" / "ground-station" / "compose.yml"
+VIDEO_START_PADDING_SEC = 5
 EVENTS_DATABASE = (
     REPO_DIR
     / "edge"
@@ -56,6 +57,27 @@ def read_events():
     return {row["event_id"]: dict(row) for row in rows}
 
 
+def padded_video_path(video_path):
+    padded_path = video_path.with_name(
+        f"{video_path.stem}_padded_{VIDEO_START_PADDING_SEC}s.mp4"
+    )
+    if (
+        not padded_path.is_file()
+        or video_path.stat().st_mtime_ns > padded_path.stat().st_mtime_ns
+    ):
+        subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                "-i", str(video_path),
+                "-vf", f"tpad=start_duration={VIDEO_START_PADDING_SEC}:color=black",
+                "-c:v", "libx264", "-preset", "veryfast", "-g", "30", "-an",
+                str(padded_path),
+            ],
+            check=True,
+        )
+    return padded_path
+
+
 def print_scenario_events(record, previous_event_ids):
     current_events = read_events()
     new_events = [
@@ -64,7 +86,12 @@ def print_scenario_events(record, previous_event_ids):
         if event_id not in previous_event_ids
     ]
 
-    print(f"{record['scenario_id']}: {len(new_events)} event(s)")
+    actual_count = len(new_events)
+    expected_count = record["events_count"]
+    print(
+        f"{record['scenario_id']}: {actual_count} event(s); "
+        f"expected {expected_count}"
+    )
     if not new_events:
         print("  No alerts recorded.")
         return
@@ -110,12 +137,14 @@ def main():
 
     for index, record in enumerate(records):
         video_file = str(record["video_file"])
-        video_path = VIDEO_DIR / video_file
-        os.environ["VIDEO_FILE"] = video_file
+        source_video_path = VIDEO_DIR / video_file
 
         try:
-            if not video_path.is_file():
-                raise FileNotFoundError(f"Video file does not exist: {video_path}")
+            if not source_video_path.is_file():
+                raise FileNotFoundError(f"Video file does not exist: {source_video_path}")
+
+            video_path = padded_video_path(source_video_path)
+            os.environ["VIDEO_FILE"] = video_path.name
 
             duration_result = subprocess.run(
                 [
@@ -132,7 +161,7 @@ def main():
 
             run_ground_station_command = [
                 "docker", "compose", "-f", str(GROUND_STATION_COMPOSE),
-                "up", "-d", "ground-station-core", "inference-service", "media-server"
+                "up", "-d"
             ]
 
             run_drone_command = [
@@ -175,6 +204,7 @@ def main():
                 ["docker", "compose", "-f", str(DRONE_COMPOSE), "down"],
                 check=True,
             )
+            time.sleep(10)
         except (
             OSError,
             sqlite3.Error,

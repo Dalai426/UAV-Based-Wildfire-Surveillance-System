@@ -128,6 +128,7 @@ services:
   cloud-sync:
     build:
       context: .
+      dockerfile: cloud-sync/Dockerfile
     restart: unless-stopped
     networks:
       surveillance_net:
