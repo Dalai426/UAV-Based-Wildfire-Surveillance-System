@@ -108,6 +108,18 @@ The drone needs to reach three of the Core's endpoints for its SENTINEL session.
 
 The gateway carries plain HTTP. The handshake is protected by its own signatures and encryption; the revoke is not (see Roadmap).
 
+### Integration tests
+
+From the repository root, run the integration tests with:
+
+```bash
+pytest -m integration tests/test_integration.py
+```
+
+The test helper automatically combines `compose.yml` with `compose.test.yml`
+for Ground Station Compose commands. The override binds the Core API to
+`127.0.0.1:8080` for local tests only.
+
 ### Cloud Sync
 
 Cloud Sync delivers stored events to the cloud API and uploads completed
