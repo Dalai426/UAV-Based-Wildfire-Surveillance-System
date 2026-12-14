@@ -1,9 +1,11 @@
 # Image for the drone's simulated camera: a small Linux with ffmpeg that runs camera_control.py, which starts stream_video.sh while the drone is armed
-# Alpine Linux is used because it is tiny 
+# Alpine Linux is used because it is tiny
+# Alpine 3.23 ships ffmpeg 8.0, the first version that can verify the media server's certificate
+# for RTSPS (-ca_file, -tls_verify); older Alpine releases ship ffmpeg 6.1, which cannot
 # ffmpeg package includes the libx264 H.264 encoder that stream_video.sh uses
 # bash is added because the script is a bash script
 # python3 is added for the script that reads the drone's state over MAVLink    
-FROM alpine:3.20
+FROM alpine:3.23
 
 RUN apk add --no-cache bash ffmpeg python3
 

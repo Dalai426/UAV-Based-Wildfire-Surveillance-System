@@ -4,6 +4,9 @@
 # Runtime data
 data/
 
+# RTSPS certs and private key
+mediamtx/certs
+
 # Test videos / generated media
 videos/*.mp4
 

@@ -8,11 +8,11 @@ set -euo pipefail
 
 VIDEO="$1"
 BITRATE="$2"
-RTSP_PORT=8554  # MediaMTX's RTSP port
-STREAM_URL="rtsp://$GROUND_HOST:$RTSP_PORT/$STREAM_KEY"
+RTSP_PORT=8322  # MediaMTX's RTSPS port (encrypted RTSP)
+STREAM_URL="rtsps://$GROUND_HOST:$RTSP_PORT/$STREAM_KEY"
 
-# Short start message, e.g. "Streaming zenmuse.mp4 at 4M to host.docker.internal:8554/d7f3a91c (MediaMTX)"
-echo "Streaming $(basename "$VIDEO") at $BITRATE to $GROUND_HOST:$RTSP_PORT/$STREAM_KEY (MediaMTX)"
+# Short start message, e.g. "Streaming zenmuse.mp4 at 4M to host.docker.internal:8322/d7f3a91c (MediaMTX, RTSPS)"
+echo "Streaming $(basename "$VIDEO") at $BITRATE to $GROUND_HOST:$RTSP_PORT/$STREAM_KEY (MediaMTX, RTSPS)"
 
 # Turns ffmpeg's progress reports into one short log line each
 print_progress() {
@@ -35,6 +35,8 @@ print_progress() {
 #                          can start decoding quickly, and the stream recovers quickly after errors
 # -maxrate/-bufsize        cap the bitrate like a radio link would
 # -rtsp_transport tcp      send the video over TCP; MediaMTX only accepts TCP (rtspTransports in mediamtx.yml)
+# -tls_verify 1            check the media server's certificate; ffmpeg 8.0 does not by default
+# -ca_file …               only accept a certificate signed by the SENTINEL CA (mounted in compose.yml)
 # -f rtsp                  publish the stream to the RTSP server at STREAM_URL
 # -nostats                 no overwriting progress line (see print_progress above)
 # -progress pipe:1         write progress reports to stdout, which goes to print_progress
@@ -50,5 +52,6 @@ ffmpeg -hide_banner -loglevel warning -nostats -progress pipe:1 -stats_period 5 
     -b:v "$BITRATE" -maxrate "$BITRATE" -bufsize "$BITRATE" \
     -g 30 -keyint_min 30 -sc_threshold 0 \
     -rtsp_transport tcp \
+    -tls_verify 1 -ca_file /certs/ca_certificate.pem \
     -f rtsp "$STREAM_URL" \
     | print_progress
