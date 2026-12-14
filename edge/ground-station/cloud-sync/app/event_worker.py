@@ -26,6 +26,8 @@ from app.retry import (
     retry_delay,
 )
 
+logger = logging.getLogger(__name__)
+
 
 CLOUD_API_BASE_URL = os.environ["CLOUD_API_BASE_URL"]
 ALERT_URL = f"{CLOUD_API_BASE_URL}/ground-station/alert"
@@ -47,10 +49,10 @@ def handle_pending_events(
     events = get_pending_events(max_attempts=MAX_EVENT_ATTEMPTS)
 
     if not events:
-        logging.info("No pending events to send")
+        logger.info("No pending events to send")
         return
 
-    logging.info("Sending %s pending events", len(events))
+    logger.info("Sending %s pending events", len(events))
     for event in events:
         event_id = event["event_id"]
         payload_json = event["cloud_payload_json"]
@@ -121,7 +123,7 @@ def handle_pending_events(
             last_error = str(error)
 
         else:
-            logging.info("Event %s sent successfully", event_id)
+            logger.info("Event %s sent successfully", event_id)
             mark_event_sent(event_id)
             continue
 
@@ -131,7 +133,7 @@ def handle_pending_events(
         ).isoformat()
 
         if attempt >= MAX_EVENT_ATTEMPTS:
-            logging.error(
+            logger.error(
                 "Event %s exhausted %s delivery attempts; "
                 "automatic retries stopped; last error: %s",
                 event_id,
@@ -139,7 +141,7 @@ def handle_pending_events(
                 last_error,
             )
         else:
-            logging.warning(
+            logger.warning(
                 "Event %s failed: %s; retry scheduled for %s",
                 event_id,
                 last_error,
@@ -165,7 +167,7 @@ def run_event_worker(api_client, credentials_manager):
         # A database error stops the current batch because delivery state
         # could not be read or saved reliably. Pause before querying again
         except sqlite3.Error:
-            logging.exception(
+            logger.exception(
                 "Event database operation failed; retrying in %s seconds", 
                 DATABASE_RETRY_SECONDS
             )
