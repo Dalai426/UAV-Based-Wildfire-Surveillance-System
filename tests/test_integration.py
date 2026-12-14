@@ -237,7 +237,7 @@ def test_gateway_hides_internal_endpoints(local_stack, method, path):
 @pytest.mark.integration
 @pytest.mark.parametrize("body", [
     {"ip": "8.8.8.8"},                                         
-    {"ip": "8.8.8.8", "user": "x", "password": "not-base64!"},
+    {"ip": "8.8.8.8", "user": "x", "password": "!"},
     {"ip": "8.8.8.8", "user": "x", "password": "AAAA"}])       
 def test_mediamtx_auth_rejects_bad_credentials(local_stack, body):
     """The Core refuses stream access with missing, malformed or wrong credentials."""
