@@ -15,6 +15,16 @@ rtsp: true
 # This is generally easier and more reliable than UDP for the MVP
 rtspTransports: [tcp]
 
+# Encrypted RTSP (RTSPS) on port 8322 for the drone
+# "optional" keeps plain RTSP on 8554 for the inference service inside the GS network
+# compose.yml publishes only 8322, so traffic from outside the GS is always encrypted
+rtspEncryption: "optional"
+rtspsAddress: :8322
+
+# Certificate signed by the SENTINEL CA for host.docker.internal, mounted read-only (see compose.yml)
+rtspServerKey: /certs/mediamtx_private_key.pem
+rtspServerCert: /certs/mediamtx_certificate.pem
+
 # Enable MediaMTX's playback API
 # The Core uses this API to retrieve recorded intervals for evidence
 playback: true

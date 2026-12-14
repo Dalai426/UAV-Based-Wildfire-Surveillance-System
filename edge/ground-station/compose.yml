@@ -18,10 +18,13 @@ services:
       # Rolling recordings are persisted on the host
       - ./data/recordings:/recordings
 
+      # RTSPS certificate and private key, read-only, not in git
+      - ./mediamtx/certs:/certs:ro
+
     ports:
-      # RTSP input/output
-      # Used by the simulated drone publisher during development
-      - "8554:8554"
+      # RTSPS input from the drone
+      # Plain RTSP (8554) is not published: only containers in the GS network can use it
+      - "8322:8322"
 
       # MediaMTX playback API
       #

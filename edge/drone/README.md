@@ -10,7 +10,8 @@ Currently implemented:
 
 - simulated flight controller (ArduPilot SITL `Copter-4.7.2`)
 - MAVLink telemetry to the Ground Station Core and QGroundControl
-- simulated camera: recorded footage streamed live as H.264 over RTSP to MediaMTX
+- simulated camera: recorded footage streamed live as H.264 over RTSPS (encrypted RTSP) to MediaMTX
+- the camera only streams to a media server whose certificate is signed by the SENTINEL CA and issued for `host.docker.internal`
 - separate Docker network for the drone, no published ports
 - camera streams only while the drone is armed (follows the flight controller over MAVLink)
 - automatic restart of the stream if the ground station is not reachable yet
@@ -50,7 +51,8 @@ The simulated drone has no camera. The camera container fills that gap. It runs 
 
 - plays a recorded drone video (f.e. `zenmuse.mp4`) in real time
 - re-encodes it like a drone's on-board encoder: constant 30 FPS, a keyframe (full picture) every second, low latency, capped bitrate (default 4 Mbit/s)
-- publishes it over RTSP (TCP) to MediaMTX (`STREAM_KEY`)
+- publishes it over RTSPS (TCP, port 8322) to MediaMTX (`STREAM_KEY`), after checking MediaMTX's certificate against the SENTINEL CA (`-tls_verify 1 -ca_file`)
+- uses Alpine 3.23 for ffmpeg 8.0: older ffmpeg versions cannot check the server certificate for RTSPS
 - restarts the stream after 2 seconds if MediaMTX is not reachable; the video then plays from the beginning
 - the container itself restarts only if `camera_control.py` crashes; a camera you stopped yourself stays stopped (`unless-stopped`)
 
@@ -97,7 +99,7 @@ flowchart TB
     SITL <-- "MAVLink, signed both ways<br/>UDP 14551" --> CORE
     SITL -- "SENTINEL handshake and revoke<br/>HTTP, port 8081" --> GW
     GW -- "forwards" --> CORE
-    CAM -- "H.264 video<br/>RTSP over TCP, port 8554<br/>path /d7f3a91c" --> MTX
+    CAM -- "H.264 video<br/>RTSPS over TCP, port 8322<br/>path /d7f3a91c" --> MTX
     MTX -- "live video<br/>RTSP over TCP" --> AI
     MTX -- "evidence clips on request<br/>playback API, port 9996" --> CORE
     AI -- "fire detections<br/>POST /events" --> CORE
@@ -108,7 +110,7 @@ The drone only opens connections; nothing can connect to it. Data still flows bo
 | Port | Protocol | Receiver |
 |---|---|---|
 | 8081 | TCP (HTTP) | Gateway: SENTINEL handshake and revoke, forwarded to the Core |
-| 8554 | TCP (RTSP) | MediaMTX: live video |
+| 8322 | TCP (RTSPS) | MediaMTX: live video, encrypted |
 | 14550 | UDP (MAVLink) | QGroundControl (optional) |
 | 14551 | UDP (MAVLink) | Ground Station Core: telemetry |
 
@@ -174,10 +176,10 @@ Add the drone's certificates (ask Dalai for these files). Without them the hands
 certs/
 ├── certificate.pem       the drone's certificate
 ├── private.pem           the drone's private key
-└── ca_certificate.pem    the CA that signed both the drone's and the ground station's certificates
+└── ca_certificate.pem    the CA that signed the drone's, the ground station's and MediaMTX's certificates
 ```
 
-git ignores `certs/`, so the private key is never committed. The files are mounted read-only into `sitl` and are not copied into the image.
+git ignores `certs/`, so the private key is never committed. The files are mounted read-only and are not copied into the images: `sitl` gets the whole folder, `camera` gets only `ca_certificate.pem`, to check MediaMTX's certificate.
 
 Build the images. The first build compiles ArduPilot and takes about 15-20 minutes; later builds will be much faster:
 
@@ -265,13 +267,16 @@ If the drone stops sending and no position has arrived within 2 seconds, `link_s
 
 Plays the stream from MediaMTX. This proves that the video gets from the drone's network to the ground station and that MediaMTX passes it on, which AI inference depends on.
 
-Open [VLC](https://www.videolan.org) (Windows, macOS, Linux), choose File → Open Network and enter:
+From outside the ground station, the video is only available over RTSPS (port 8322). This reads 5 seconds of it, checking MediaMTX's certificate like the camera does (needs ffmpeg 8 or newer, run in `edge/drone`):
 
-```text
-rtsp://localhost:8554/d7f3a91c
+```bash
+ffmpeg -rtsp_transport tcp -tls_verify 1 -ca_file certs/ca_certificate.pem -verifyhost host.docker.internal \
+    -i rtsps://localhost:8322/d7f3a91c -t 5 -f null -
 ```
 
-MediaMTX only accepts RTSP over TCP. If the picture stays black, enable "Use RTP over RTSP (TCP)" in VLC's preferences (Show All → Input/Codecs → Demuxers → RTP/RTSP).
+`-verifyhost`: this computer connects as `localhost`, but MediaMTX's certificate is issued for `host.docker.internal`. The media server's log shows `[RTSPS] ... is reading from path 'd7f3a91c'`.
+
+To watch the picture, [VLC](https://www.videolan.org) (File → Open Network) should play `rtsps://localhost:8322/d7f3a91c` (not tested yet). It will likely warn about the certificate, because it does not know the SENTINEL CA. MediaMTX only accepts RTSP over TCP. If the picture stays black, enable "Use RTP over RTSP (TCP)" in VLC's preferences (Show All → Input/Codecs → Demuxers → RTP/RTSP).
 
 ### 3. Check that the video keeps up in real time
 
@@ -284,7 +289,7 @@ docker compose logs -f camera
 It looks like this:
 
 ```text
-camera-1  | Streaming zenmuse.mp4 at 4M to host.docker.internal:8554/d7f3a91c (MediaMTX)
+camera-1  | Streaming zenmuse.mp4 at 4M to host.docker.internal:8322/d7f3a91c (MediaMTX, RTSPS)
 camera-1  | time=00:00:30 frame=911 fps=30.25 dropped=0 duplicated=49 speed=1.01x
 ```
 
@@ -349,7 +354,8 @@ On the Raspberry Pi, the clock must be synced (NTP) before the drone starts: MAV
 
 Planned additions include:
 
-- encrypted video and telemetry (RTSPS or SRT, WireGuard)
+- encrypted telemetry (WireGuard)
+- MediaMTX authentication: RTSPS encrypts the video, but anyone who can reach port 8322 and knows the stream key can still read or publish it
 - running the drone containers on a Raspberry Pi 5 as a separate physical device, with NTP, and testing there whether the Core's UDP replies reach the drone
 - resume the video where it stopped after a camera restart: today it starts from the beginning, so the video no longer matches the flight path
 

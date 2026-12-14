@@ -55,6 +55,8 @@ services:
     volumes:
       # The folder with the videos, read-only
       - ./videos:/videos:ro
+      # CA certificate to verify the media server's RTSPS certificate, read-only
+      - ./certs/ca_certificate.pem:/certs/ca_certificate.pem:ro
 
     extra_hosts:
       - "host.docker.internal:host-gateway"

@@ -26,6 +26,7 @@ Currently implemented:
 - drone authentication (Sentinel): certificate handshake that creates a flight session key, and session revocation (`/sentinel/handshake/init`, `/sentinel/handshake/complete`, `/revoke/session`)
 - gateway (nginx, port 8081): the only way into the ground station for these three endpoints
 - MAVLink 2 signing with the session key: the Core accepts only signed telemetry while a session is active
+- RTSPS for the drone's video (port 8322, certificate signed by the SENTINEL CA); plain RTSP (8554) only inside the ground station's Docker network
 
 ## Services
 
@@ -35,8 +36,8 @@ The Media Server is responsible for video transport and recording.
 
 It:
 
-- receives the live video stream
-- makes the live stream available to other services
+- receives the live video stream over RTSPS (port 8322), the only published video port
+- makes the live stream available to other services over plain RTSP inside the ground station's Docker network (port 8554, not published)
 - records incoming video locally
 - maintains a configurable rolling recording history
 - exposes recorded intervals through the playback API
@@ -49,7 +50,7 @@ The inference service watches the live video for fire.
 
 It:
 
-- reads the live stream from MediaMTX over RTSP (TCP)
+- reads the live stream from MediaMTX over RTSP (TCP), inside the ground station's Docker network
 - analyses every 5th frame (`TARGET_FPS`), about 6 per second: enough to notice a fire within a second, while the model still keeps up with the stream on the CPU
 - gives each analysed frame a fire probability with a MobileNetV2 model (`models/mobilenet_v2_flame3.pth`); a frame counts as fire above 0.5 (`FIRE_THRESHOLD`)
 - reports fire to the Core (`POST /events`) only when at least 3 of the last 5 analysed frames are fire (`CONFIRM_MIN`, `CONFIRM_WINDOW`): a single misclassified frame (glare, a sunset, snow) does not raise an alert, while a real fire, visible in most frames, is confirmed within about half a second
@@ -231,6 +232,7 @@ ground-station/
 ├── .env
 ├── compose.yml
 ├── mediamtx/
+│   ├── certs/        (not in git, see Running)
 │   └── mediamtx.yml
 ├── gateway/
 │   └── default.conf
@@ -291,6 +293,16 @@ data/cloud-certs-placeholder/
 
 The Core does not start without the three `sentinel` files. The folder is inside `data/`, which git ignores, so the private key is never committed.
 
+Add MediaMTX's RTSPS certificate and key, signed by the same SENTINEL CA and issued for `host.docker.internal` (the name the drone connects to). Ask whoever holds the CA key:
+
+```text
+mediamtx/certs/
+├── mediamtx_certificate.pem
+└── mediamtx_private_key.pem
+```
+
+git ignores `mediamtx/certs/`. The folder is mounted read-only into `media-server`. MediaMTX runs as user 10004, so the key must be readable by it (e.g. `chmod 644` on a development machine). Without these files MediaMTX cannot open its RTSPS port.
+
 Build and start the services:
 
 ```bash
@@ -323,7 +335,7 @@ Application code is copied into the image. After source changes, rebuild the cha
 
 ### 1. Publish a test video
 
-A prerecorded video can be used to simulate the drone:
+A prerecorded video can be used to simulate the drone. Like the drone, it publishes over RTSPS and checks MediaMTX's certificate (needs ffmpeg 8 or newer):
 
 ```bash
 ffmpeg \
@@ -334,9 +346,14 @@ ffmpeg \
   -an \
   -c:v copy \
   -rtsp_transport tcp \
+  -tls_verify 1 \
+  -ca_file data/cloud-certs-placeholder/sentinel/ca_certificate.pem \
+  -verifyhost host.docker.internal \
   -f rtsp \
-  rtsp://localhost:8554/d7f3a91c
+  rtsps://localhost:8322/d7f3a91c
 ```
+
+`-verifyhost`: this computer connects as `localhost`, but MediaMTX's certificate is issued for `host.docker.internal`. Plain RTSP (8554) is not reachable from outside the ground station.
 
 The stream key must match the configured `STREAM_KEY`.
 
