@@ -1,5 +1,4 @@
 services:
-
   # MediaMTX handles:
   # - incoming live video streams
   # - serving live video to the AI service
@@ -8,28 +7,56 @@ services:
   media-server:
     image: bluenviron/mediamtx:1
     restart: unless-stopped
-
+    user: "10004:10004"
+    networks:
+      surveillance_net:
+        ipv4_address: 172.20.0.10
     volumes:
-      # MediaMTX configuration.
+      # MediaMTX configuration
       - ./mediamtx/mediamtx.yml:/mediamtx.yml:ro
 
-      # Rolling recordings are persisted on the host.
+      # Rolling recordings are persisted on the host
       - ./data/recordings:/recordings
 
-    ports:
-      # RTSP input/output.
-      # Used by the simulated drone publisher during development.
-      - "8554:8554"
+      # RTSPS certificate and private key, read-only, not in git
+      - ./mediamtx/certs:/certs:ro
 
-      # MediaMTX playback API.
+    ports:
+      # RTSPS input from the drone
+      # Plain RTSP (8554) is not published: only containers in the GS network can use it
+      - "8322:8322"
+
+      # MediaMTX playback API
       #
-      # Bound only to localhost on the host machine.
+      # Bound only to localhost on the host machine
       # Other containers can still access it internally through:
       # http://media-server:9996
       - "127.0.0.1:9996:9996"
 
+  # CPU-based wildfire inference service
+  inference-service:
+    build:
+      context: ./
+      dockerfile: inference-service/Dockerfile
+    image: ground-station-inference-service:latest
+    restart: unless-stopped
+    depends_on:
+      - media-server
+    networks:
+      surveillance_net:
+        ipv4_address: 172.20.0.11
+    environment:
+      SERVICE_NAME: inference-service
+      RTSP_URL: ${RTSP_URL:-rtsp://media-server:8554/d7f3a91c}
+      MODEL_WEIGHTS_PATH: /models/mobilenet_v2_flame3.pth
+      STREAM_KEY: ${STREAM_KEY}
+      DRONE_ID: ${DRONE_ID}
 
-  # Main application service running on the ground station.
+    volumes:
+      - ./models:/models:ro
+      - ./data/logs:/data/logs
+
+  # Main application service running on the ground station
   #
   # Responsible for:
   # - drone/session management
@@ -40,49 +67,154 @@ services:
   # - persistent event state
   ground-station-core:
     build:
-      context: ./ground-station-core
-
+      context: .
+      dockerfile: ground-station-core/Dockerfile
+    image: ground-station-core:latest
     restart: unless-stopped
 
-    # Start MediaMTX before starting the Core.
+    # Start MediaMTX before starting the Core
     #
-    # Note: this only controls startup order.
-    # The Core must still tolerate MediaMTX temporarily being unavailable.
+    # Note: this only controls startup order
+    # The Core must still tolerate MediaMTX temporarily being unavailable
     depends_on:
       - media-server
-
+    networks:
+      surveillance_net:
+        ipv4_address: 172.20.0.12
     environment:
-      # Temporary MVP configuration.
-      # Later these should come from drone/session registration instead.
+      # Temporary MVP configuration
+      # Later these should come from drone/session registration instead
+      SERVICE_NAME: ground-station-core
       DRONE_ID: ${DRONE_ID}
       STREAM_KEY: ${STREAM_KEY}
 
-      # Internal Docker hostname for MediaMTX.
+      # Internal Docker hostname for MediaMTX
       MEDIAMTX_PLAYBACK_URL: http://media-server:9996
 
-      # Paths inside this container.
+      # Paths inside this container
       EVIDENCE_DIR: /data/evidence
       DATABASE_PATH: /data/database/ground-station.db
 
-      # Where Core listens for the drone's MAVLink telemetry.
+      # Where Core listens for the drone's MAVLink telemetry
       TELEMETRY_CONNECTION_URL: udpin://0.0.0.0:14551
 
+      # certificates
+      GS_CERT_PATH: /certs/sentinel/gs-001_certificate.pem
+      GS_KEY_PATH: /certs/sentinel/gs-001_private_key.pem
+      CA_CERT_PATH: /certs/sentinel/ca_certificate.pem
+
     volumes:
-      # Final evidence clips and metadata.
+      # Final evidence clips and metadata
       - ./data/evidence:/data/evidence
 
-      # SQLite database.
+      # SQLite database
       - ./data/database:/data/database
 
+      # Read authentication files from the host.
+      - ${CLOUD_CERTS_DIR:?Set CLOUD_CERTS_DIR in .env with an absolute path to the local certificate directory}:/certs:ro
+
+      # GroundStationCore logs
+      - ./data/logs:/data/logs
     ports:
-      # Ground Station Core API.
-      - "8080:8080"
-
-      # Drone telemetry (MAVLink).
+      # Drone telemetry (MAVLink)
       #
-      # UDP, not TCP: "/udp" is required, Docker maps TCP otherwise.
+      # UDP, not TCP: "/udp" is required, Docker maps TCP otherwise
       # The drone sends its telemetry here, from outside Docker's
-      # internal network, like a real drone would.
+      # internal network, like a real drone would
       - "14551:14551/udp"
+    develop:
+      watch:
+        - action: rebuild
+          path: ./ground-station-core
 
-      
+  # Gateway for drone and Core exchange: forwards only SENTINEL endpoints
+  gateway:
+    image: nginxinc/nginx-unprivileged:stable-alpine
+    restart: unless-stopped
+    # nginx has its own non-root user (uid 101)
+
+    # nginx gateway looks up Core at start-up
+    depends_on:
+      - ground-station-core
+    networks:
+      surveillance_net:
+        ipv4_address: 172.20.0.14
+    volumes:
+      # Which paths are forwarded, read-only
+      - ./gateway/default.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      # The drone's handshake and revoke requests
+      - "8081:8081"
+
+  cloud-sync:
+    build:
+      context: .
+      dockerfile: cloud-sync/Dockerfile
+    image: ground-station-cloud-sync:latest
+    restart: unless-stopped
+    networks:
+      surveillance_net:
+        ipv4_address: 172.20.0.13
+    environment:
+      SERVICE_NAME: cloud-sync
+
+      CLOUD_API_BASE_URL: ${CLOUD_API_BASE_URL}
+      AWS_REGION: ${AWS_REGION}
+      IOT_CREDENTIALS_ENDPOINT: ${IOT_CREDENTIALS_ENDPOINT}
+      IOT_ROLE_ALIAS: ${IOT_ROLE_ALIAS}
+      IOT_CERT_PATH: /certs/certificate.pem.crt
+      IOT_KEY_PATH: /certs/private.pem.key
+      IOT_CA_PATH: /certs/AmazonRootCA1.pem
+
+      DATABASE_PATH: /data/database/ground-station.db
+      EVIDENCE_DIR: /data/evidence
+
+      CLOUD_S3_BUCKET: ${CLOUD_S3_BUCKET}
+
+    volumes:
+      # Read pending events and write delivery state
+      - ./data/database:/data/database
+      - ./data/evidence:/data/evidence:ro
+
+      # Read authentication files from the host
+      - ${CLOUD_CERTS_DIR:?Set CLOUD_CERTS_DIR in .env with an absolute path to the local certificate directory}:/certs:ro
+
+      # Logs
+      - ./data/logs:/data/logs
+
+  cred-refresher:
+    build:
+      context: ./cwAgent
+      dockerfile_inline: |
+        FROM alpine:3.20
+        RUN apk add --no-cache curl jq
+    restart: unless-stopped
+    command: ["sh", "/refresh.sh"]
+    environment:
+      CRED_ENDPOINT: ${IOT_CREDENTIALS_ENDPOINT}
+    volumes:
+      - ./cwAgent/refresh.sh:/refresh.sh:ro
+      - ${CLOUD_CERTS_DIR:?Set CLOUD_CERTS_DIR in .env}:/certs:ro
+      - aws-creds:/creds
+
+  cloudwatch-agent:
+    image: amazon/cloudwatch-agent:latest
+    restart: unless-stopped
+    depends_on:
+      - cred-refresher
+    environment:
+      AWS_REGION: ${AWS_REGION}
+    volumes:
+          - aws-creds:/root/.aws:ro
+          - ./cwAgent/config.json:/etc/cwagentconfig:ro
+          - ./data/logs:/logs:ro
+
+networks:
+  surveillance_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/24
+
+volumes:
+  aws-creds:

@@ -1,0 +1,21 @@
+{
+  "agent": {
+    "run_as_user": "root",
+    "region": "eu-north-1"
+  },
+  "logs": {
+    "logs_collected": {
+      "files": {
+        "collect_list": [
+          {
+            "file_path": "/logs/*.log",
+            "log_group_name": "/drone-surveillance-system/ground-station/logs",
+            "log_stream_name": "{hostname}",
+            "timestamp_format": "%Y-%m-%dT%H:%M:%S%z",
+            "retention_in_days": 30
+          }
+        ]
+      }
+    }
+  }
+}

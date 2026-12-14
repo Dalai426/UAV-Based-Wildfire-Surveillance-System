@@ -17,8 +17,16 @@ Currently implemented:
 - evidence metadata and SHA-256 hashing
 - reuse of completed evidence on retries
 - live drone telemetry over MAVLink (UDP 14551)
-
-AI inference, drone authentication, and cloud synchronization are planned but not implemented yet.
+- cloud event delivery with persisted retries
+- S3 evidence uploads with checksum verification
+- shared temporary AWS credentials through AWS IoT
+- AI fire detection on the live video stream (inference service)
+- events filled from the drone's telemetry at the detection time
+- fire episodes: one event per connected fire
+- drone authentication (Sentinel): certificate handshake that creates a flight session key, and session revocation (`/sentinel/handshake/init`, `/sentinel/handshake/complete`, `/revoke/session`)
+- gateway (nginx, port 8081): the only way into the ground station for these three endpoints
+- MAVLink 2 signing with the session key: the Core accepts only signed telemetry while a session is active
+- RTSPS for the drone's video (port 8322, certificate signed by the SENTINEL CA); plain RTSP (8554) only inside the ground station's Docker network
 
 ## Services
 
@@ -28,13 +36,27 @@ The Media Server is responsible for video transport and recording.
 
 It:
 
-- receives the live video stream
-- makes the live stream available to other services
+- receives the live video stream over RTSPS (port 8322), the only published video port
+- makes the live stream available to other services over plain RTSP inside the ground station's Docker network (port 8554, not published)
 - records incoming video locally
 - maintains a configurable rolling recording history
 - exposes recorded intervals through the playback API
 
 Rolling recording behavior and retention are configured through MediaMTX.
+
+### Inference Service
+
+The inference service watches the live video for fire.
+
+It:
+
+- reads the live stream from MediaMTX over RTSP (TCP), inside the ground station's Docker network
+- analyses every 5th frame (`TARGET_FPS`), about 6 per second: enough to notice a fire within a second, while the model still keeps up with the stream on the CPU
+- gives each analysed frame a fire probability with a MobileNetV2 model (`models/mobilenet_v2_flame3.pth`); a frame counts as fire above 0.5 (`FIRE_THRESHOLD`)
+- reports fire to the Core (`POST /events`) only when at least 3 of the last 5 analysed frames are fire (`CONFIRM_MIN`, `CONFIRM_WINDOW`): a single misclassified frame (glare, a sunset, snow) does not raise an alert, while a real fire, visible in most frames, is confirmed within about half a second
+- uses the oldest fire frame among those 5 as the detection time X: when the fire was first seen, not when it was confirmed
+- takes X when the frame is read from the stream (`cap.grab()`), before decoding and prediction add their delay
+- forgets its last predictions after a reconnect, so X never comes from footage before an outage
 
 ### Ground Station Core
 
@@ -51,10 +73,63 @@ It currently:
 - calculates a SHA-256 integrity hash
 - supports evidence retries using the same evidence ID
 - receives the drone's telemetry (position, altitude, speed, attitude, battery, flight mode) on UDP 14551 and serves the latest values at `GET /telemetry/latest`
+- checks the telemetry's MAVLink signatures with the session key from the handshake and drops unsigned messages (switched on after `/sentinel/handshake/complete`, off after `/revoke/session`); after a restart it reads the active session's key from its database, so it never falls back to unsigned telemetry mid-flight (see `edge/drone/README.md`, Known Issues)
 
-The current `/events` endpoint is used manually for testing. Later, events will be triggered by the detection pipeline.
+`POST /events` receives detections from the inference service (detection time X and confidence) and turns them into events:
 
-Each request currently creates one event and one evidence record. The database relationship supports multiple evidence records per event, but additional-clip creation and event association logic are not implemented.
+- **Fire episodes and clips:** one fire = one event with one clip
+  - **Episode:** a detection (3/5 frames) at most 5 s after the previous one (`EPISODE_GAP_S`) joins the current event (`"new_event": false`) instead of creating a new one. Inference reports about 6 times per second, so otherwise one fire would create hundreds of events. The 5 s count from the *last* detection: the episode lasts as long as fire keeps being seen, and ends after 5 s without it. This bridges short interruptions (smoke, trees, the drone turning, a few misclassified frames). Kept in memory only (see Roadmap)
+  - **Clip:** only the first detection gets a clip, from 5 s before to 5 s after X (`CLIP_PADDING_S`), showing how the fire came into view. The rest of the episode has no footage and its duration is not recorded (see Roadmap). The Core fetches the clip in the background 7 s after the detection arrives: 5 s until the footage after X exists, plus 2 s because MediaMTX writes in 1-second parts (`MEDIAMTX_WRITE_DELAY_S`). It is 10 s long, unless the recording starts or stops within 5 s of X (e.g. fire at the very start or end of the video)
+- **Drone position at X:** the Core keeps the last 10 minutes of telemetry (`HISTORY_S`, the same as MediaMTX's recording retention), one entry per position update, about 10 per second. The event gets the entry closest to X: at 10 per second it is at most 0.05 s away (measured: 0.05–0.11 s), about 1 m at survey speed.
+- **Stale telemetry:** if the closest telemetry entry is more than 2 s from X (time when frame hits the inference service), or the position is still 0,0 because the GPS is not ready, the Core answers `409` and creates no event: an event with a wrong location would send firefighters to the wrong place.
+The same for the drone (in telemetry.py): `STALE_AFTER_S` also has 2 s limit after which `link_status` becomes `STALE`.
+
+### Timestamps
+
+Video and telemetry are both timestamped on arrival at the ground station, with the ground station's clock (UTC):
+
+- telemetry: when the Core receives a position
+- video: when inference reads the frame (X), shortly after MediaMTX receives it while inference keeps up with the stream; MediaMTX's recordings, from which the clip is cut, use the time MediaMTX received the video
+
+One clock means the drone's and the ground station's clocks never have to be compared. MAVSDK does not pass on the drone's own time with each position.
+
+The video's own capture time is available, though (tested 8 Dec 2026): the camera's ffmpeg sends it alongside the video (RTCP sender reports), MediaMTX keeps it with `useAbsoluteTimestamp: true` (off by default), and OpenCV returns it as `CAP_PROP_STREAM_OPEN_TIME_USEC` + `CAP_PROP_POS_MSEC`. Whether to use it depends on the delay measurement (see Roadmap).
+
+The remaining error is the difference between the two delays from the drone to the ground station: the video is encoded and buffered, the telemetry is sent directly. It has not been measured yet (see Roadmap).
+
+### Gateway
+
+The drone needs to reach three of the Core's endpoints for its SENTINEL session. The Core's port 8080 is not published, because it also serves `/events` and the telemetry. The gateway is the only door from outside:
+
+- nginx (`nginx-unprivileged`: runs as its own non-root user), published on port 8081
+- forwards exactly `/sentinel/handshake/init`, `/sentinel/handshake/complete` and `/revoke/session` to the Core
+- answers everything else with `404`, so `/events` and the rest of the API stay internal
+- its config, `gateway/default.conf`, is mounted read-only: even a compromised nginx cannot widen its own rules
+
+The gateway carries plain HTTP. The handshake is protected by its own signatures and encryption; the revoke is not (see Roadmap).
+
+### Integration tests
+
+From the repository root, run the integration tests with:
+
+```bash
+pytest -m integration tests/test_integration.py
+```
+
+The test helper automatically combines `compose.yml` with `compose.test.yml`
+for Ground Station Compose commands. The override binds the Core API to
+`127.0.0.1:8080` for local tests only.
+
+### Cloud Sync
+
+Cloud Sync delivers stored events to the cloud API and uploads completed
+evidence videos to S3.
+
+Separate workers process events and evidence independently. Both use SQLite
+to track delivery attempts and retries, and share temporary AWS credentials
+obtained through AWS IoT.
+
+See [Cloud Sync](cloud-sync/README.md) for implementation details.
 
 ## Local Storage
 
@@ -119,8 +194,8 @@ data/database/ground-station.db
 
 The database has two tables:
 
-- `events`: event ID, initial detecting drone ID, and local creation time (`created_at`). This timestamp is when the event is saved, not a separate detection timestamp.
-- `evidence`: evidence ID, parent event ID, source drone and stream, requested interval, creation status (`PENDING`, `READY`, or `FAILED`), file path, hash, size, and creation time.
+- `events`: event ID, initial detecting drone ID, local creation time (`created_at`, when the event is saved), the complete event sent to the cloud (`cloud_payload_json`: detection time, confidence, position, altitude, speed, battery), and its cloud delivery state.
+- `evidence`: evidence ID, parent event ID, source drone and stream, requested interval, creation status (`pending`, `ready`, or `failed`), file path, hash, size, and creation time.
 
 The event is committed independently before the pending evidence record is inserted. An evidence failure does not roll back the event. Retries load the original evidence inputs and reuse its `evidence_id`.
 
@@ -133,11 +208,17 @@ When an event is created:
 ```text
 Create event
     ↓
+Same episode as the previous detection? → reply with its event_id, stop
+    ↓
+Look up telemetry at the detection time
+    ↓
 Generate event_id and evidence_id
     ↓
 Save event to SQLite
     ↓
-Save separate PENDING evidence record
+Save separate pending evidence record
+    ↓
+Reply; wait 7 s in the background
     ↓
 Request recorded interval from Media Server
     ↓
@@ -149,10 +230,10 @@ Move to final evidence directory
     ↓
 Write metadata.json
     ↓
-Mark evidence READY
+Mark evidence ready
 ```
 
-Handled HTTP, filesystem, and metadata-validation failures mark evidence `FAILED` and return both IDs. The event remains saved. Database failures and process interruptions may prevent status updates.
+Handled HTTP, filesystem, and metadata-validation failures mark evidence `failed` and appear in the Core's log; a retry (test 8) that fails returns both IDs. The event remains saved. Database failures and process interruptions may prevent status updates.
 
 Completed evidence is reused when both the video and valid metadata exist. Retries do not recalculate the stored hash. Simultaneous creation/retry requests for the same evidence are not yet protected against conflicts.
 
@@ -163,7 +244,10 @@ ground-station/
 ├── .env
 ├── compose.yml
 ├── mediamtx/
+│   ├── certs/        (not in git, see Running)
 │   └── mediamtx.yml
+├── gateway/
+│   └── default.conf
 ├── ground-station-core/
 │   ├── Dockerfile
 │   ├── requirements.txt
@@ -172,14 +256,32 @@ ground-station/
 │       ├── main.py
 │       ├── db.py
 │       ├── evidence.py
-│       ├── schemas.py
-│       └── telemetry.py
+│       ├── telemetry.py
+│       ├── auth/
+│       │   ├── authorize.py
+│       │   ├── db.py
+│       │   ├── handshake.py
+│       │   └── mutualAuth.py
+│       └── models/
+│           ├── __init__.py
+│           ├── auth.py
+│           ├── events.py
+│           └── evidence.py
+├── inference-service/
+│   ├── Dockerfile
+│   ├── requirements.txt
+│   ├── main.py
+│   └── inference.py
+├── models/
+│   └── mobilenet_v2_flame3.pth
+├── cloud-sync/
 ├── data/
 │   ├── recordings/
 │   ├── evidence/
-│   └── database/
+│   ├── database/
+│   └── cloud-certs-placeholder/    (certificates, see Running)
 └── videos/
-    └── wildfire.mp4
+    └── wildfire.mp4    (not in git, only needed for test 1)
 ```
 
 ## Running
@@ -187,14 +289,45 @@ ground-station/
 Create the local data directories:
 
 ```bash
-mkdir -p data/recordings data/evidence data/database
+mkdir -p data/recordings data/evidence data/database data/cloud-certs-placeholder/sentinel
 ```
+
+Add the certificates. `CLOUD_CERTS_DIR` in `.env` (see Development Configuration) points to the folder that holds them:
+
+```text
+data/cloud-certs-placeholder/
+├── sentinel/                   needed by the Core: drone authentication (ask Dalai for these files)
+│   ├── ca_certificate.pem
+│   ├── gs-001_certificate.pem
+│   └── gs-001_private_key.pem
+└── ...                         AWS IoT certificates, needed by Cloud Sync only
+```
+
+The Core does not start without the three `sentinel` files. The folder is inside `data/`, which git ignores, so the private key is never committed.
+
+Add MediaMTX's RTSPS certificate and key, signed by the same SENTINEL CA and issued for `host.docker.internal` (the name the drone connects to). Ask whoever holds the CA key:
+
+```text
+mediamtx/certs/
+├── mediamtx_certificate.pem
+└── mediamtx_private_key.pem
+```
+
+git ignores `mediamtx/certs/`. The folder is mounted read-only into `media-server`. MediaMTX runs as user 10004, so the key must be readable by it (e.g. `chmod 644` on a development machine). Without these files MediaMTX cannot open its RTSPS port.
 
 Build and start the services:
 
 ```bash
 docker compose up -d --build
 ```
+
+Cloud Sync also needs the AWS settings in `.env` and the AWS IoT certificates. To run only the local pipeline, without the cloud:
+
+```bash
+docker compose up -d --build media-server ground-station-core inference-service gateway
+```
+
+The drone needs the gateway for its handshake; without it, the drone does not fly.
 
 Check that they are running:
 
@@ -208,13 +341,13 @@ View logs:
 docker compose logs -f
 ```
 
-Application code is copied into the image. After source changes, rebuild the Core with `docker compose up -d --build ground-station-core`.
+Application code is copied into the image. After source changes, rebuild the changed service, e.g. `docker compose up -d --build ground-station-core` or `docker compose up -d --build inference-service`.
 
 ## Testing
 
 ### 1. Publish a test video
 
-A prerecorded video can be used to simulate the drone:
+A prerecorded video can be used to simulate the drone. Like the drone, it publishes over RTSPS and checks MediaMTX's certificate (needs ffmpeg 8 or newer):
 
 ```bash
 ffmpeg \
@@ -225,9 +358,14 @@ ffmpeg \
   -an \
   -c:v copy \
   -rtsp_transport tcp \
+  -tls_verify 1 \
+  -ca_file data/cloud-certs-placeholder/sentinel/ca_certificate.pem \
+  -verifyhost host.docker.internal \
   -f rtsp \
-  rtsp://localhost:8554/d7f3a91c
+  rtsps://localhost:8322/d7f3a91c
 ```
+
+`-verifyhost`: this computer connects as `localhost`, but MediaMTX's certificate is issued for `host.docker.internal`. Plain RTSP (8554) is not reachable from outside the ground station.
 
 The stream key must match the configured `STREAM_KEY`.
 
@@ -266,40 +404,38 @@ ffplay test-evidence.mp4
 
 ### 5. Create a test event
 
-Use a valid interval from the Media Server recording range:
+Simulates a detection from the inference service. The drone must be flying (see `edge/drone/README.md`), because the event takes the drone's position at the detection time.
+
+Use a detection time from the last few seconds, with a timezone:
 
 ```bash
 curl -X POST http://localhost:8080/events \
   -H "Content-Type: application/json" \
   -d '{
-    "start": "<start-time>",
-    "end": "<end-time>"
+    "detection_time": "<detection-time>",
+    "confidence_percent": 87
   }'
 ```
 
-Both timestamps must include a timezone, `end` must be after `start`, and the requested interval must not exceed `MAX_EVENT_EVIDENCE_SECONDS` (currently 20 seconds, defined in `app/main.py`). Output duration is not measured.
-
-A successful request returns:
+A successful request returns right away:
 
 ```json
 {
   "event_id": "...",
-  "status": "READY",
-  "evidence": {
-    "evidence_id": "...",
-    "event_id": "...",
-    "drone_id": "...",
-    "stream_key": "d7f3a91c",
-    "requested_start": "2026-11-01T10:00:00Z",
-    "requested_end": "2026-11-01T10:00:10Z",
-    "relative_path": "2026-11-01/<evidence_id>/video.mp4",
-    "size_bytes": 123456,
-    "sha256": "<64-character lowercase hexadecimal hash>"
-  }
+  "new_event": true,
+  "evidence_id": "...",
+  "evidence_status": "pending",
+  "telemetry_distance_s": 0.081
 }
 ```
 
-The request waits for evidence creation. It can return an error even though the event was successfully saved; `READY` in the response refers to evidence completion, not a fire lifecycle state.
+Sending the request again with a detection time at most 5 s later returns the same `event_id` with `"new_event": false`, and creates no new event or clip.
+
+`telemetry_distance_s` is how far the nearest telemetry entry is from the detection time. The event gets that entry's position, altitude, speed and battery.
+
+The Core fetches the clip [detection time − 5 s, detection time + 5 s] in the background, about 7 seconds later, once the footage after the detection has been recorded (`CLIP_PADDING_S` and `MEDIAMTX_WRITE_DELAY_S` in `app/main.py`). Check it with test 7.
+
+If no telemetry entry is within 2 seconds of the detection time (drone not flying, telemetry gap, or GPS not ready yet), the Core returns `409` and creates no event.
 
 ### 6. Check the generated evidence
 
@@ -337,17 +473,17 @@ curl -X POST \
   http://localhost:8080/evidence/<evidence_id>/retry
 ```
 
-Use `evidence.evidence_id` from a successful creation response or `detail.evidence_id` from a handled failure response. Retrying preserves both IDs and does not insert another evidence record. Unknown evidence IDs return `404`.
+Use the `evidence_id` from the `POST /events` reply (test 5) or from the event (test 7). Retrying preserves both IDs and does not insert another evidence record. A failed retry returns `502` (MediaMTX unavailable) or `500` (storage or validation failed) with `event_id` and `evidence_id` inside `detail`. Unknown evidence IDs return `404`.
 
 ### 9. Verify failure handling
 
-Stop the Media Server, then submit an event request using a known recorded interval:
+Stop the Media Server, then create an event as in test 5:
 
 ```bash
 docker compose stop media-server
 ```
 
-Expect `502` with `event_id` and `evidence_id` inside `detail`. Read the event to confirm it remains saved and the evidence is `FAILED`.
+The event is still created (`200`, evidence `pending`), because the clip is fetched in the background. About 7 seconds later, read the event (test 7): it remains saved and its evidence is `failed`.
 
 Restart MediaMTX and retry the failed evidence:
 
@@ -358,7 +494,7 @@ curl -X POST http://localhost:8080/evidence/<evidence_id>/retry
 
 The requested footage must still exist within recording retention. Restart the FFmpeg publisher if it exited when MediaMTX stopped; new recording resumes once publishing resumes.
 
-Also check invalid requests: missing timezone, reversed/equal timestamps, and intervals above the limit should return `400`; missing fields or unparseable timestamps should return `422`.
+Also check invalid requests: a detection time without timezone should return `400`; missing fields, unparseable timestamps, or a confidence outside 0–100 should return `422`.
 
 ### 10. Check the drone telemetry
 
@@ -377,22 +513,41 @@ The current development setup uses fixed values from `.env`:
 ```env
 DRONE_ID=550e8400-e29b-41d4-a716-446655440000
 STREAM_KEY=d7f3a91c
+
+# Certificate folder: sentinel/ for the Core, AWS IoT certificates for Cloud Sync
+# Without the AWS IoT certificates the local pipeline still runs, Cloud Sync cannot upload
+CLOUD_CERTS_DIR=./data/cloud-certs-placeholder
 ```
 
 These are temporary development values.
+
+`DRONE_ID` must match `DRONE_ID` in the drone's `sitl/sentinel_client.py` (line 19): the Core uses it to restore the drone's signing key after a restart, and to name the drone in events.
 
 The stream key identifies the Media Server stream. It is not intended to be an authentication secret.
 
 Media recording behavior, retention, and related media settings are configured separately in the MediaMTX configuration.
 
+## Known Issues
+
+- **PyTorch is limited to 2 threads** (`TORCH_THREADS` in `inference-service/inference.py`). By default PyTorch uses every CPU core; for this small model that made predictions slower and took CPU time from video decoding, so inference fell behind the stream (MediaMTX "reader is too slow" warnings, decode errors, about 840 % CPU). With 2 threads it keeps up at about 90 % CPU. The Raspberry Pi 5 has only 4 cores, shared with MediaMTX, the Core and video decoding, so the value has to be measured again there; if the Pi still cannot keep up, lower `TARGET_FPS`.
+- **A Core restart more than a minute into a flight means no telemetry until landing.** The restarted Core signs again with the session key from its database, but drops the drone's messages as "timestamp more than a minute behind", because the Core's own messages don't reach the drone on Docker Desktop. Fake telemetry is still rejected. Details in `edge/drone/README.md`, Known Issues.
+
 ## Roadmap
 
 Planned additions include:
 
-- AI inference from the live video stream
 - timestamp correlation between video frames and telemetry
-- drone/session authentication
-- cloud synchronization
+  - linear interpolation between the two nearest telemetry entries, instead of using the nearest entry
+  - monotonic time for the telemetry lookup: might be important for Raspberry Pi later
+  - measure the real offset between video and telemetry (their delays from the drone to the ground station differ)
+- wait until MediaMTX's `/list` shows the footage instead of a fixed 2 s (`MEDIAMTX_WRITE_DELAY_S`): a fixed wait is a guess, too short under heavy load (the clip misses its end) and longer than needed otherwise
+- keep the inference service running when the Core is unreachable: `requests.post` currently raises an error, so the service crashes and restarts
+- shorter recording retention (data minimisation under GDPR): MediaMTX keeps 10 minutes of footage, including people and property unrelated to any event; a shorter window stores less personal data (team decision)
+- if event exceeds length limit (20s): entire fire duration will still be stored locally and sent to the cloud or add more clips to the same event
+- store the current fire episode in SQLite: it is kept in memory, so a Core restart during a fire creates a second event for it
+- save the telemetry of the clip window (`telemetry.json`) next to each clip: the event only has the position at the detection time, while the drone moves about 100 m during a 10 s clip; inside the hashed evidence folder, footage and location data are also tamper-evident together
+- revoke with an HMAC made with the session key, instead of sending the key itself over plain HTTP
+- session expiry on the ground side (time limit or no-traffic timeout), so a drone that crashes or loses power does not leave its session open
 - production transport and storage security
 
 These will be added incrementally as the local ground-station pipeline is completed and tested.

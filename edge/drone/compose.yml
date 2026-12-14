@@ -1,23 +1,31 @@
 name: wildfire-drone
 
 services:
-
-  # Simulated flight controller: ArduPilot SITL + MAVProxy.
+  # Simulated flight controller: ArduPilot SITL + MAVProxy
   sitl:
     build:
       context: ./sitl
 
-    # Keep a terminal open for MAVProxy's command prompt.
+    # Keep a terminal open for MAVProxy's command prompt
     tty: true
     stdin_open: true
 
     environment:
-      # Where to send the telemetry.
+      # Where to send the telemetry
       GROUND_HOST: ${GROUND_HOST:?set GROUND_HOST in .env}
+
+      # The drone's SENTINEL certificate, its private key and the CA certificate (mounted below)
+      DRONE_CERT_PATH: /certs/certificate.pem
+      DRONE_KEY_PATH: /certs/private.pem
+      CA_CERT_PATH: /certs/ca_certificate.pem
 
     # necessary for Raspberry Pi later
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+    volumes:
+      # Certificates stay out of the image, read-only
+      - ./certs:/certs:ro
 
     networks:
       - drone-net
@@ -26,21 +34,29 @@ services:
 
   # plays a recorded drone video as a live H.264 stream to MediaMTX
   camera:
+    # A small helper runs as PID 1: it passes on Docker's stop signal and cleans up finished processes
+    init: true
     build:
       context: ./camera
 
-    # Arguments for stream_video.sh: [video_file] [bitrate]
-    command: ["/videos/${VIDEO_FILE:?set VIDEO_FILE in .env}", "${BITRATE:?set BITRATE in .env}"]
+    # Arguments passed to stream_video.sh: [video_file] [bitrate]
+    command:
+      [
+        "/videos/${VIDEO_FILE:?set VIDEO_FILE in .env}",
+        "${BITRATE:?set BITRATE in .env}",
+      ]
 
     environment:
-      # Which stream path (one per drone) to publish to.
+      # Which stream path (one per drone) to publish to
       STREAM_KEY: ${STREAM_KEY:?set STREAM_KEY in .env}
-      # Where to send the video.
+      # Where to send the video
       GROUND_HOST: ${GROUND_HOST:?set GROUND_HOST in .env}
 
     volumes:
       # The folder with the videos, read-only
       - ./videos:/videos:ro
+      # CA certificate to verify the media server's RTSPS certificate, read-only
+      - ./certs/ca_certificate.pem:/certs/ca_certificate.pem:ro
 
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -48,10 +64,13 @@ services:
     networks:
       - drone-net
 
-    # Try again if streaming fails
-    # When the video has played to the end, the container stays stopped
-    restart: on-failure
+    # Restart the camera if camera_control.py itself crashes, but never one you stopped yourself
+    restart: unless-stopped
 
 networks:
   # The drone's own network
   drone-net:
+  # no overlapping with GS network
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

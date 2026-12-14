@@ -10,10 +10,14 @@ Currently implemented:
 
 - simulated flight controller (ArduPilot SITL `Copter-4.7.2`)
 - MAVLink telemetry to the Ground Station Core and QGroundControl
-- simulated camera: recorded footage streamed live as H.264 over RTSP to MediaMTX
+- simulated camera: recorded footage streamed live as H.264 over RTSPS (encrypted RTSP) to MediaMTX
+- the camera only streams to a media server whose certificate is signed by the SENTINEL CA and issued for `host.docker.internal`
 - separate Docker network for the drone, no published ports
-- automatic restart of the camera if the ground station is not reachable yet
+- camera streams only while the drone is armed (follows the flight controller over MAVLink)
+- automatic restart of the stream if the ground station is not reachable yet
 - automatic flight of the survey path in `sitl/flight.plan` on every start
+- SENTINEL session per flight: certificate handshake through the ground station's gateway before the mission upload, revoke after landing
+- MAVLink 2 signing with the session key: ArduPilot signs everything it sends and accepts only signed messages from the ground station
 
 ## Services
 
@@ -24,30 +28,42 @@ Currently implemented:
 - simulates a quadcopter starting near Hareskovby, north-west of Copenhagen
 - runs MAVProxy, a small text-based ground station that forwards the telemetry
 - sends MAVLink to QGroundControl and to the Ground Station Core
-- receives commands back over the same connections (arm, take off, missions)
+- receives commands back over the same connections (arm, take off, missions); while signing is on, only signed ones are accepted
 - resets its settings at every start, so every run begins the same way
 - flies the survey path in `flight.plan` automatically on every start
 
 The image is built in two stages: a build stage compiles ArduPilot once, and a small runtime image keeps only the compiled simulator, `sim_vehicle.py` and MAVProxy. MAVProxy is installed without its window libraries (`--no-deps`), which saves about 1.2 GB.
 
-`fly_mission.py` does the automatic flight: it uploads `flight.plan` (a QGroundControl plan file), waits until the drone is ready (GPS and position estimate, about 40 seconds), and arms it in AUTO mode. The drone then flies the mission by itself.
+`fly_mission.py` does the automatic flight:
+
+1. opens a SENTINEL session with the ground station (`sentinel_client.py`, retried every 2 seconds until the ground station answers)
+2. gives ArduPilot the session key, which switches MAVLink signing on (see How the Drone Authenticates)
+3. uploads `flight.plan` (a QGroundControl plan file), waits until the pre-arm checks pass and the position estimate is ready (about 40 seconds), and then arms it once in AUTO mode, so no "Need Position Estimate" warnings appear. The drone then flies the mission by itself
+4. after landing, switches signing off and revokes the session
+
+If a step before take-off fails, it switches signing off, revokes the session and does not fly: no session, no flight. Once the drone is in the air, nothing on the security side changes what it does.
+
+`fly_mission.py` is connected to ArduPilot's channel 0 (TCP 5762), which ArduPilot always trusts, like a cable inside the drone. This is how it can hand over the key without signing its own messages. MAVProxy, and with it everything from the ground station, uses channel 1 (TCP 5760), where signatures are checked. `start_sitl.sh` swaps the two ports for this.
 
 ### Camera
 
-The simulated drone has no camera. The camera container fills that gap by running `stream_video.sh`.
+The simulated drone has no camera. The camera container fills that gap. It runs `camera_control.py`, which reads the flight controller's heartbeat (MAVLink, TCP 5763): when the drone arms, it starts `stream_video.sh`; when the drone disarms or `sitl` disappears, it stops it.
 
 - plays a recorded drone video (f.e. `zenmuse.mp4`) in real time
 - re-encodes it like a drone's on-board encoder: constant 30 FPS, a keyframe (full picture) every second, low latency, capped bitrate (default 4 Mbit/s)
-- publishes it over RTSP (TCP) to MediaMTX (`STREAM_KEY`)
-- restarts by itself if MediaMTX is not reachable; the video then plays from the beginning
+- publishes it over RTSPS (TCP, port 8322) to MediaMTX (`STREAM_KEY`), after checking MediaMTX's certificate against the SENTINEL CA (`-tls_verify 1 -ca_file`)
+- uses Alpine 3.23 for ffmpeg 8.0: older ffmpeg versions cannot check the server certificate for RTSPS
+- restarts the stream after 2 seconds if MediaMTX is not reachable; the video then plays from the beginning
+- the container itself restarts only if `camera_control.py` crashes; a camera you stopped yourself stays stopped (`unless-stopped`)
 
-### QGroundControl (optional)
+### QGroundControl
 
 [QGroundControl](https://qgroundcontrol.com) is a desktop app. It is not needed to fly: the drone flies `flight.plan` by itself. It is used to:
 
 - edit the flight path: open `sitl/flight.plan`, change it, save it, then rebuild the drone (`docker compose up -d --build sitl`)
 - watch the drone on a map while it flies (it receives the telemetry on UDP 14550)
 
+While signing is on, QGroundControl is monitor-only. It has no session key, so ArduPilot drops its unsigned requests. It still shows the drone's position, altitude and battery, because the telemetry flows to it one way. Every request that needs an answer fails, so errors such as "Rally Point transfer failed", geofence failures and missing parameters are expected and harmless. This is signing doing its job: an unauthenticated ground station can watch the drone but not change it.
 
 
 ### Flight path
@@ -72,28 +88,47 @@ flowchart TB
         QGC["<b>QGroundControl</b><br/>desktop app, optional<br/>edit flight plan, watch drone"]
         subgraph GS["Ground station (Docker)"]
             MTX["<b>Media server</b><br/>container: media-server<br/>MediaMTX<br/>records the last 10 min"]
-            AI["<b>AI inference</b><br/>planned"]
+            AI["<b>AI inference</b><br/>container: inference-service<br/>fire detection on the live video"]
             CORE["<b>Ground Station Core</b><br/>container:<br/>ground-station-core<br/>telemetry, events,<br/>evidence"]
+            GW["<b>Gateway</b><br/>container: gateway<br/>nginx, SENTINEL<br/>endpoints only"]
         end
     end
 
-    SITL <-. "MAVLink, both ways<br/>UDP 14550" .-> QGC
-    SITL <-- "MAVLink, both ways<br/>UDP 14551" --> CORE
-    CAM -- "H.264 video<br/>RTSP over TCP, port 8554<br/>path /d7f3a91c" --> MTX
-    MTX --> AI
+    SITL -- "armed state<br/>MAVLink, TCP 5763" --> CAM
+    SITL -. "MAVLink, signed<br/>UDP 14550<br/>(monitor-only)" .-> QGC
+    SITL <-- "MAVLink, signed both ways<br/>UDP 14551" --> CORE
+    SITL -- "SENTINEL handshake and revoke<br/>HTTP, port 8081" --> GW
+    GW -- "forwards" --> CORE
+    CAM -- "H.264 video<br/>RTSPS over TCP, port 8322<br/>path /d7f3a91c" --> MTX
+    MTX -- "live video<br/>RTSP over TCP" --> AI
     MTX -- "evidence clips on request<br/>playback API, port 9996" --> CORE
-    AI -. "predictions (planned)" .-> CORE
+    AI -- "fire detections<br/>POST /events" --> CORE
 ```
 
-The drone only opens connections; nothing can connect to it. Data still flows both ways over those connections, e.g. commands from QGroundControl.
+The drone only opens connections; nothing can connect to it. Data still flows both ways over those connections, e.g. the Core's signed requests. While signing is on, ArduPilot refuses unsigned ones, such as QGroundControl's.
 
 | Port | Protocol | Receiver |
 |---|---|---|
-| 8554 | TCP (RTSP) | MediaMTX: live video |
+| 8081 | TCP (HTTP) | Gateway: SENTINEL handshake and revoke, forwarded to the Core |
+| 8322 | TCP (RTSPS) | MediaMTX: live video, encrypted |
 | 14550 | UDP (MAVLink) | QGroundControl (optional) |
 | 14551 | UDP (MAVLink) | Ground Station Core: telemetry |
 
 The AI inference service reads the live video from MediaMTX inside the ground station's Docker network (`rtsp://media-server:8554/d7f3a91c`, over TCP); it does not connect to the drone.
+
+## How the Drone Authenticates
+
+1. **Session:** before each flight, `sitl/sentinel_client.py` runs the SENTINEL handshake with the ground station through its gateway (HTTP 8081). Both sides prove their identity with certificates from the same CA and agree on a 32-byte session key. The handshake never sends the key itself (the revoke still does, see Known Issues).
+2. **Signing on:** `fly_mission.py` hands the key to ArduPilot (`SETUP_SIGNING` on the trusted channel 0). The Core switches signing on with the same key as soon as the handshake completes. From then on:
+   - ArduPilot adds a signature to every message it sends (MAVLink 2 signing: a timestamp and a SHA-256-based signature, 13 bytes per message)
+   - the Core drops every message from the drone without a valid signature, e.g. fake positions
+   - ArduPilot drops every unsigned message arriving on channel 1, which is where everything from the ground station comes in
+   
+   Signing gives integrity and authenticity, not confidentiality: the telemetry is still readable.
+3. **MAVProxy has no key.** It only forwards the bytes, so the signatures arrive untouched. If it had the key, it would sign whatever it forwards, which would let unsigned messages through.
+4. **Signing off and revoke:** after landing, `fly_mission.py` switches signing off on ArduPilot and revokes the session. The Core switches signing off too. A new flight starts with a new handshake and a new key.
+
+If the Core restarts during a flight, it reads the active session's key from its database and signs again, so it never falls back to accepting unsigned telemetry (see Known Issues).
 
 ## Project Structure
 
@@ -103,14 +138,17 @@ drone/
 ├── .gitignore
 ├── README.md
 ├── compose.yml
+├── certs/                  (not in git, see Running)
 ├── sitl/
 │   ├── Dockerfile
 │   ├── flight.plan
 │   ├── fly_mission.py
 │   ├── mavic-battery.json
+│   ├── sentinel_client.py
 │   └── start_sitl.sh
 ├── camera/
 │   ├── Dockerfile
+│   ├── camera_control.py
 │   └── stream_video.sh
 ├── images/
 │   └── flight-path.png
@@ -131,6 +169,17 @@ cd edge/drone
 ```
 
 Create a `.env` file in this folder with the settings listed under Development Configuration, and put the video (`zenmuse.mp4`) into the `videos/` folder.
+
+Add the drone's certificates (ask Dalai for these files). Without them the handshake fails and the drone does not fly:
+
+```text
+certs/
+├── certificate.pem       the drone's certificate
+├── private.pem           the drone's private key
+└── ca_certificate.pem    the CA that signed the drone's, the ground station's and MediaMTX's certificates
+```
+
+git ignores `certs/`, so the private key is never committed. The files are mounted read-only and are not copied into the images: `sitl` gets the whole folder, `camera` gets only `ca_certificate.pem`, to check MediaMTX's certificate.
 
 Build the images. The first build compiles ArduPilot and takes about 15-20 minutes; later builds will be much faster:
 
@@ -218,17 +267,20 @@ If the drone stops sending and no position has arrived within 2 seconds, `link_s
 
 Plays the stream from MediaMTX. This proves that the video gets from the drone's network to the ground station and that MediaMTX passes it on, which AI inference depends on.
 
-Open [VLC](https://www.videolan.org) (Windows, macOS, Linux), choose File → Open Network and enter:
+From outside the ground station, the video is only available over RTSPS (port 8322). This reads 5 seconds of it, checking MediaMTX's certificate like the camera does (needs ffmpeg 8 or newer, run in `edge/drone`):
 
-```text
-rtsp://localhost:8554/d7f3a91c
+```bash
+ffmpeg -rtsp_transport tcp -tls_verify 1 -ca_file certs/ca_certificate.pem -verifyhost host.docker.internal \
+    -i rtsps://localhost:8322/d7f3a91c -t 5 -f null -
 ```
 
-MediaMTX only accepts RTSP over TCP. If the picture stays black, enable "Use RTP over RTSP (TCP)" in VLC's preferences (Show All → Input/Codecs → Demuxers → RTP/RTSP).
+`-verifyhost`: this computer connects as `localhost`, but MediaMTX's certificate is issued for `host.docker.internal`. The media server's log shows `[RTSPS] ... is reading from path 'd7f3a91c'`.
+
+To watch the picture, [VLC](https://www.videolan.org) (File → Open Network) should play `rtsps://localhost:8322/d7f3a91c` (not tested yet). It will likely warn about the certificate, because it does not know the SENTINEL CA. MediaMTX only accepts RTSP over TCP. If the picture stays black, enable "Use RTP over RTSP (TCP)" in VLC's preferences (Show All → Input/Codecs → Demuxers → RTP/RTSP).
 
 ### 3. Check that the video keeps up in real time
 
-The video and the telemetry can only be matched correctly if the camera streams in real time. This log is where you can see that: the camera writes one progress line every 5 seconds.
+The video and the telemetry can only be matched correctly if the camera streams in real time. This log is where you can see that: the camera writes one progress line every 5 seconds. These lines only appear once the drone has armed; before that, the log shows `camera: connected to the flight controller`.
 
 ```bash
 docker compose logs -f camera
@@ -237,7 +289,7 @@ docker compose logs -f camera
 It looks like this:
 
 ```text
-camera-1  | Streaming zenmuse.mp4 at 4M to host.docker.internal:8554/d7f3a91c (MediaMTX)
+camera-1  | Streaming zenmuse.mp4 at 4M to host.docker.internal:8322/d7f3a91c (MediaMTX, RTSPS)
 camera-1  | time=00:00:30 frame=911 fps=30.25 dropped=0 duplicated=49 speed=1.01x
 ```
 
@@ -265,7 +317,7 @@ docker compose logs -f sitl
 
 Shows the drone on a map while it flies the flight path.
 
-Open QGroundControl. It connects by itself and shows the drone's position, the flight path, and its altitude, speed, battery and flight mode. The drone takes off a couple of seconds after the start (there may be some warning messages - ignore them). The whole flight takes approx. 16 minutes, about as long as the video.
+Open QGroundControl. It connects by itself and shows the drone's position, the flight path, and its altitude, speed, battery and flight mode. The drone takes off about 40 seconds after the start. The whole flight takes approx. 16 minutes, about as long as the video.
 
 ## Development Configuration
 
@@ -283,19 +335,28 @@ BITRATE=4M
 - `VIDEO_FILE`: the video to play, inside the `videos/` folder.
 - `BITRATE`: video bitrate; drone video links typically carry 2–8 Mbit/s.
 
+The drone's ID is not in `.env`: it is `DRONE_ID` in `sitl/sentinel_client.py` (line 19). It must match `DRONE_ID` in `edge/ground-station/.env`: otherwise the Core cannot restore the drone's signing key after a restart, and its events name a different drone. The certificate should belong to the same drone, but the ground station does not check that yet.
+
+On the Raspberry Pi, the clock must be synced (NTP) before the drone starts: MAVLink signing timestamps are based on the current time, and the ground station drops messages that look more than a minute old.
+
 ## Known Issues
 
 - **Start order.** Docker Desktop can't publish a UDP port while a container is already sending to it. If the ground station starts after the drone, the Core shows `NO LINK`. Fix: stop `sitl`, restart the ground station, start `sitl` again.
 - **MAVSDK renames some flight modes**: ArduPilot's GUIDED shows as `OFFBOARD`, STABILIZE as `STABILIZED`(not that important).
-- **The battery reading in the Ground Station Core** (`battery_pct`, `battery_v` in `/telemetry/latest`) is `null` for about 15–40 seconds after the drone starts. ArduPilot only starts sending its battery and system status a little after its position; this happens inside ArduPilot's start-up and is out of our control. Then it shows the simulated battery (100 %, 12.6 V).
+- **The flight path matches `zenmuse.mp4`.** `flight.plan` was made to take about as long as that video (about 16 minutes). Another video whose length differs significantly needs a different flight path.
 - **One video source per stream path.** The ground station README's test step 1 publishes a test video to the same path (`d7f3a91c`). Use either the drone camera or that test step, not both.
+- **The Core's messages don't reach the drone on Docker Desktop.** The drone's UDP telemetry arrives at the Core, but the Core's replies get lost in Docker Desktop's port forwarding (packet counts, 7 Dec 2026). So the Core's requests for 10 updates per second time out, and it uses ArduPilot's default rates. A TCP trial worked, but MAVLink usually runs over UDP, so it stays UDP until the test on the Pi, where the drone is a separate device.
+- **A Core restart more than a minute into a flight: no telemetry until landing.** The restarted Core signs again with the key from its database, but ArduPilot's signing clock has barely moved since the session started (it only follows newer signed messages it receives), so the Core drops all its messages as "timestamp more than a minute behind". ArduPilot would catch up from the Core's signed messages, but those don't arrive (see above). The drone keeps flying its mission, and fake telemetry is still rejected (fail secure). A restart in the first minute recovers within seconds.
+- **Telemetry is unsigned between flights.** After the revoke, both sides switch signing off, so the Core accepts any telemetry, including fake positions. No fire alerts can be faked, because the camera only streams while the drone is armed, and the next handshake switches signing on again.
+- **The revoke sends the session key itself**, over plain HTTP. An HMAC made with the key would prove the same without sending it (planned with the SENTINEL code's owner).
 
 ## Roadmap
 
 Planned additions include:
 
-- telemetry routed through the camera container, so the drone has one exit like a real drone
-- encrypted video and telemetry (RTSPS or SRT, WireGuard, MAVLink 2 signing)
-- running the drone containers on a Raspberry Pi 5 as a separate physical device
+- encrypted telemetry (WireGuard)
+- MediaMTX authentication: RTSPS encrypts the video, but anyone who can reach port 8322 and knows the stream key can still read or publish it
+- running the drone containers on a Raspberry Pi 5 as a separate physical device, with NTP, and testing there whether the Core's UDP replies reach the drone
+- resume the video where it stopped after a camera restart: today it starts from the beginning, so the video no longer matches the flight path
 
 These will be added step by step as the ground station pipeline grows.

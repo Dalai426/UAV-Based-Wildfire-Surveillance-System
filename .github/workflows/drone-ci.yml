@@ -1,0 +1,39 @@
+name: Drone-CI
+on:
+  push:
+    branches:
+      - "**"
+    paths:
+      - "edge/drone/**"
+  pull_request:
+    branches:
+      - "**"
+    paths:
+      - "edge/drone/**"
+
+jobs:
+  security-scan:
+    name: Build and Scan the Docker Images of Drone
+    runs-on: ubuntu-latest
+    steps:
+      # 1. Download repository code
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Build the Docker Image
+      - name: Build Docker Image
+        working-directory: edge/drone/camera
+        run: |
+          docker build --pull -t drone-camera:ci .
+          docker image inspect drone-camera:ci
+
+      # 4. Scan the vulnerabilities of the Docker Image using Trivy
+      - name: Scan Camera Docker Image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: drone-camera:ci
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL

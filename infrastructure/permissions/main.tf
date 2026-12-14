@@ -83,7 +83,8 @@ resource "aws_iam_policy" "lambda_cognito_read" {
         Effect = "Allow"
         Action = [
           "cognito-idp:AdminGetUser",
-          "cognito-idp:ListUsers"
+          "cognito-idp:ListUsers",
+          "cognito-idp:AdminUpdateUserAttributes"
         ]
         Resource = "arn:aws:cognito-idp:eu-north-1:876875539928:userpool/eu-north-1_yiBrC3S2O"
       }
@@ -93,6 +94,34 @@ resource "aws_iam_policy" "lambda_cognito_read" {
 resource "aws_iam_role_policy_attachment" "read_from_cognito" {
   role       = aws_iam_role.lambda_role["dashboardBackend"].name
   policy_arn = aws_iam_policy.lambda_cognito_read.arn
+}
+
+# The Role for Pre-signing S3 URLs
+resource "aws_iam_role_policy" "lambda_s3_presign" {
+  name = "${var.project_name}-s3-pre-sign-read"
+  role = aws_iam_role.lambda_role["dashboardBackend"].id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "s3:ListBucket"
+        ]
+        Resource = var.s3_bucket_arn
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "s3:PutObject",
+          "s3:GetObject",
+          "s3:DeleteObject"
+        ]
+        Resource = "${var.s3_bucket_arn}/*"
+      }
+    ]
+  })
 }
 
 # The Lambda Role's Policy for Basic Execution.
@@ -157,9 +186,17 @@ resource "aws_iam_role_policy" "iot_s3_access" {
       {
         Effect = "Allow"
         Action = [
-          "s3:PutObject"
+          "s3:PutObject",
+          "s3:GetObject"
         ]
-        Resource = "${var.s3_bucket_arn}"
+        Resource = "${var.s3_bucket_arn}/*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "s3:ListBucket"
+        ]
+        Resource = var.s3_bucket_arn
       },
       {
         Effect = "Allow"
@@ -200,24 +237,28 @@ data "aws_iot_endpoint" "credential_provider" {
   endpoint_type = "iot:CredentialProvider"
 }
 
-# Optional: If we use SES, we can use it.
-resource "aws_iam_policy" "lambda_ses_access" {
-  name        = "${var.project_name}-lambda-ses-access"
-  description = "Allow Lambda to send emails using Amazon SES"
+# Policy allowing the ground station role to write logs to CloudWatch.
+resource "aws_iam_policy" "ground_station_cloudwatch" {
+  name = "${var.project_name}-ground-station-cloudwatch"
 
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect = "Allow"
       Action = [
-        "ses:SendEmail"
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+        "logs:DescribeLogGroups",
+        "logs:DescribeLogStreams",
+        "logs:PutRetentionPolicy"
       ]
       Resource = "*"
     }]
   })
 }
 
-resource "aws_iam_role_policy_attachment" "lambda_ses_access" {
-  role       = aws_iam_role.lambda_role["gsBackend"].name
-  policy_arn = aws_iam_policy.lambda_ses_access.arn
+resource "aws_iam_role_policy_attachment" "ground_station_cloudwatch" {
+  role       = aws_iam_role.iot_core_role.name
+  policy_arn = aws_iam_policy.ground_station_cloudwatch.arn
 }

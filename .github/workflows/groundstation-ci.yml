@@ -1,0 +1,122 @@
+name: Ground-Station-CI
+on:
+  push:
+    branches:
+      - "**"
+    paths:
+      - "edge/ground-station/**"
+  pull_request:
+    branches:
+      - "**"
+    paths:
+      - "edge/ground-station/**"
+
+jobs:
+  security-scan:
+    name: Build and Scan the Docker Images of GS
+    runs-on: ubuntu-latest
+    steps:
+      # 1. Download repository code
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Core and test dependencies
+        working-directory: edge/ground-station/ground-station-core
+        run: python -m pip install -r requirements.txt pytest
+
+      - name: Generate test certificates
+        run: |
+          cert_dir="$RUNNER_TEMP/gs-test-certs"
+          mkdir -p "$cert_dir"
+          openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout "$cert_dir/ca.key" \
+            -out "$cert_dir/ca.pem" \
+            -days 1 \
+            -subj "/CN=CI Test CA"
+          openssl req -newkey rsa:2048 -nodes \
+            -keyout "$cert_dir/gs.key" \
+            -out "$cert_dir/gs.csr" \
+            -subj "/CN=CI Test Ground Station"
+          openssl x509 -req \
+            -in "$cert_dir/gs.csr" \
+            -CA "$cert_dir/ca.pem" \
+            -CAkey "$cert_dir/ca.key" \
+            -CAcreateserial \
+            -out "$cert_dir/gs.pem" \
+            -days 1 \
+            -sha256
+
+      - name: Run Core tests
+        working-directory: edge/ground-station/ground-station-core
+        env:
+          DRONE_ID: ci-drone
+          STREAM_KEY: ci-stream
+          DATABASE_PATH: /tmp/ground-station-test.db
+          MEDIAMTX_PLAYBACK_URL: http://localhost:9996
+          EVIDENCE_DIR: ${{ runner.temp }}/gs-test-evidence
+          CA_CERT_PATH: ${{ runner.temp }}/gs-test-certs/ca.pem
+          GS_CERT_PATH: ${{ runner.temp }}/gs-test-certs/gs.pem
+          GS_KEY_PATH: ${{ runner.temp }}/gs-test-certs/gs.key
+          PYTHONPATH: ${{ github.workspace }}/edge/ground-station
+          SERVICE_NAME: ground-station-core
+          LOG_DIR: ${{ runner.temp }}/gs-test-logs
+        run: python -m pytest -v tests
+
+      # 2. Build the Docker Compose
+      - name: Build Docker Compose
+        working-directory: edge/ground-station
+        env:
+          CLOUD_CERTS_DIR: /tmp/ci-certs
+        run: |
+          mkdir -p /tmp/ci-certs
+          docker compose build
+
+      # 3. Verify whether the images are built
+      - name: Verify built images
+        run: docker images
+
+      # 4. Scan the vulnerabilities of the Docker images using Trivy
+      - name: Scan MediaMTX Docker Image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: bluenviron/mediamtx:1
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL
+
+      - name: Scan Ground Station Core Docker Image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ground-station-core:latest
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL
+
+      - name: Scan Ground Station Inference Docker Image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ground-station-inference-service:latest
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL
+
+      - name: Scan Ground Station Cloud Sync Docker Image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ground-station-cloud-sync:latest
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL
