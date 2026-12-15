@@ -17,6 +17,15 @@ resource "aws_security_group" "bastion" {
     cidr_blocks = ["0.0.0.0/0"]
   }
 
+  ingress {
+    description = "Dashboard access"
+    from_port   = 3000
+    to_port     = 3000
+    protocol    = "tcp"
+    // we can replace it by our machines' IP address cidr blocks.
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
   egress {
     description = "Outbound traffic"
     from_port   = 0
@@ -33,7 +42,7 @@ data "aws_ssm_parameter" "amazon_linux" {
 
 resource "aws_instance" "bastion" {
   ami           = data.aws_ssm_parameter.amazon_linux.value
-  instance_type = "t3.micro"
+  instance_type = "t3.small"
 
   subnet_id = var.public_subnets[0]
 
