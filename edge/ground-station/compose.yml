@@ -205,9 +205,9 @@ services:
     environment:
       AWS_REGION: ${AWS_REGION}
     volumes:
-          - aws-creds:/root/.aws:ro
-          - ./cwAgent/config.json:/etc/cwagentconfig:ro
-          - ./data/logs:/logs:ro
+      - aws-creds:/root/.aws:ro
+      - ./cwAgent/config.json:/etc/cwagentconfig:ro
+      - ./data/logs:/logs:ro
 
 networks:
   surveillance_net:
