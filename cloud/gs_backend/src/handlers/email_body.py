@@ -20,7 +20,7 @@ DETECTION DETAILS
 
 Please review the detection and assess the situation as soon as possible.
 
-Access to the surveillance dashboard through this link: http://13.49.70.106:3000/detections/{event.event_id}
+Access to the surveillance dashboard through this link: https://wildfire-dashboard.amplify.app/detections/{event.event_id}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 Drone Surveillance System
