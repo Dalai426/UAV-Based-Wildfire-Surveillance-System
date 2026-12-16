@@ -43,7 +43,8 @@ export default function LoginPage() {
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
 
-    if (!email || !password) {
+    const trimmedEmail = email.trim()
+    if (!trimmedEmail || !password) {
       setError("Please enter your email and password.")
       return
     }
@@ -53,7 +54,7 @@ export default function LoginPage() {
 
     try {
       const result = await signIn({
-        username: email.trim(),
+        username: trimmedEmail,
         password,
       })
 
@@ -82,114 +83,6 @@ export default function LoginPage() {
       setLoading(false)
     }
   }
-
-  {!needsNewPassword ? (
-    <form onSubmit={handleSubmit} className="space-y-4">
-      <div className="space-y-2">
-        <Label htmlFor="email">
-          Email
-        </Label>
-
-        <Input
-          id="email"
-          type="email"
-          placeholder="Enter your email"
-          value={email}
-          onChange={(event) => setEmail(event.target.value)}
-        />
-      </div>
-
-      <div className="space-y-2">
-        <Label htmlFor="password">
-          Password
-        </Label>
-
-        <Input
-          id="password"
-          type="password"
-          placeholder="Enter your password"
-          value={password}
-          onChange={(event) => setPassword(event.target.value)}
-        />
-      </div>
-
-      {error && (
-        <p className="text-sm text-red-600">
-          {error}
-        </p>
-      )}
-
-      <Button
-        type="submit"
-        disabled={loading}
-        className="h-11 w-full"
-        style={{
-          backgroundColor: "#FF6B0B",
-          color: "white",
-        }}
-      >
-        {loading ? "Signing in..." : "Sign in"}
-      </Button>
-    </form>
-  ) : (
-    <form
-      onSubmit={handleNewPasswordSubmit}
-      className="space-y-4"
-    >
-      <p className="text-sm text-slate-500">
-        You are signing in for the first time.
-        Please choose a new password.
-      </p>
-
-      <div className="space-y-2">
-        <Label htmlFor="new-password">
-          New password
-        </Label>
-
-        <Input
-          id="new-password"
-          type="password"
-          value={newPassword}
-          onChange={(event) =>
-            setNewPassword(event.target.value)
-          }
-        />
-      </div>
-
-      <div className="space-y-2">
-        <Label htmlFor="confirm-password">
-          Confirm new password
-        </Label>
-
-        <Input
-          id="confirm-password"
-          type="password"
-          value={confirmPassword}
-          onChange={(event) =>
-            setConfirmPassword(event.target.value)
-          }
-        />
-      </div>
-
-      {error && (
-        <p className="text-sm text-red-600">
-          {error}
-        </p>
-      )}
-
-      <Button
-        type="submit"
-        disabled={loading}
-        className="h-11 w-full"
-        style={{
-          backgroundColor: "#FF6B0B",
-          color: "white",
-        }}
-      >
-        {loading ? "Setting password..." : "Set new password"}
-      </Button>
-    </form>
-  )}
 
   async function handleNewPasswordSubmit(
     event: FormEvent<HTMLFormElement>
@@ -254,6 +147,7 @@ export default function LoginPage() {
           </CardHeader>
 
           <CardContent>
+            {!needsNewPassword ? (
             <form
               onSubmit={handleSubmit}
               className="space-y-5"
@@ -265,7 +159,9 @@ export default function LoginPage() {
 
                 <Input
                   id="email"
-                  type="text"
+                  type="email"
+                  autoComplete="username"
+                  required
                   placeholder="Enter your email"
                   value={email}
                   onChange={(event) => setEmail(event.target.value)}
@@ -280,6 +176,8 @@ export default function LoginPage() {
                 <Input
                   id="password"
                   type="password"
+                  autoComplete="current-password"
+                  required
                   placeholder="Enter your password"
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
@@ -305,6 +203,65 @@ export default function LoginPage() {
               </Button>
 
             </form>
+            ) : (
+              <form
+                onSubmit={handleNewPasswordSubmit}
+                className="space-y-4"
+              >
+                <p className="text-sm text-slate-500">
+                  You are signing in for the first time.
+                  Please choose a new password.
+                </p>
+
+                <div className="space-y-2">
+                  <Label htmlFor="new-password">
+                    New password
+                  </Label>
+
+                  <Input
+                    id="new-password"
+                    type="password"
+                    value={newPassword}
+                    onChange={(event) =>
+                      setNewPassword(event.target.value)
+                    }
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="confirm-password">
+                    Confirm new password
+                  </Label>
+
+                  <Input
+                    id="confirm-password"
+                    type="password"
+                    value={confirmPassword}
+                    onChange={(event) =>
+                      setConfirmPassword(event.target.value)
+                    }
+                  />
+                </div>
+
+                {error && (
+                  <p className="text-sm text-red-600">
+                    {error}
+                  </p>
+                )}
+
+                <Button
+                  type="submit"
+                  disabled={loading}
+                  className="h-11 w-full"
+                  style={{
+                    backgroundColor: "#FF6B0B",
+                    color: "white",
+                  }}
+                >
+                  {loading ? "Setting password..." : "Set new password"}
+                </Button>
+              </form>
+            )}
           </CardContent>
         </Card>
 
