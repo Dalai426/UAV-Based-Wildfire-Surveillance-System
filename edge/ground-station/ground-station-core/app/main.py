@@ -44,7 +44,7 @@ from app.auth.handshake import (
     create_handshake,
     complete_handshake,
 )
-from app.auth.authorize import authorize_session
+from app.auth.authorize import authorize_session, authorize_media_publish
 from app.auth.db import initialise_sentinel_database, revoke_flight_session, get_active_flight
 from app.telemetry import STALE_AFTER_S, TelemetryState, run_telemetry_forever
 from shared_logger.logger import setup_logger
@@ -691,9 +691,13 @@ async def missionComplete(request: RevokeRequest):
         ) from exc
 
 
+# Demo only: MEDIAMTX_EXTRA_TRUSTED_IPS=172.20.0.1 in .env lets this computer watch the video (VLC)
+# Docker shows every connection from outside the GS network as its gateway, 172.20.0.1,
+# so this also lets the drone and devices on the same network watch; publishing still needs the credential
+MEDIAMTX_EXTRA_TRUSTED_IPS = os.environ.get("MEDIAMTX_EXTRA_TRUSTED_IPS", "")
 TRUSTED_NETS = [
     ipaddress.ip_network(n.strip())
-    for n in "172.20.0.10,172.20.0.11,172.20.0.12,172.20.0.13".split(",")
+    for n in f"172.20.0.10,172.20.0.11,172.20.0.12,172.20.0.13,{MEDIAMTX_EXTRA_TRUSTED_IPS}".split(",")
     if n.strip()
 ]
 
@@ -706,42 +710,54 @@ def is_trusted_ip(client_ip: str) -> bool:
         return False
 
 
+# What MediaMTX may let each client do
+# Trusted GS containers only read the live video (inference) and fetch recordings (Core)
+# The drone only publishes, and only to the configured stream path
+TRUSTED_ACTIONS = {"read", "playback"}
+
+
 @app.post("/auth/mediamtx")
 async def mediamtx_auth(request: Request):
     client_ip = None
     drone_id = None
+    action = None
+    path = None
     try:
         data = await request.json()
         client_ip = data.get("ip", "")
+        action = data.get("action")
+        path = data.get("path")
         if client_ip and is_trusted_ip(client_ip):
+            if action not in TRUSTED_ACTIONS:
+                raise ValueError("Action not allowed for trusted services")
             log.info(
                 "MediaMTX trusted service authenticated",
-                extra={"ctx": {"client_ip": client_ip}},
+                extra={"ctx": {"client_ip": client_ip, "action": action}},
             )
             return {"message": f"Trusted service {client_ip}"}
+        if action != "publish" or path != STREAM_KEY:
+            raise ValueError("Drones may only publish to the stream path")
         drone_id = data.get("user")
-        session_key = data.get("password")
-        if not drone_id or not session_key:
+        credential = data.get("password")
+        if not drone_id or not credential:
             raise ValueError("Missing drone credentials")
-        authorize_session(
-            drone_id,
-            session=base64.b64decode(
-                session_key,
-                validate=True,
-            ),
-        )
+        # Credential derived from the session key, never the key itself (see authorize.py)
+        authorize_media_publish(drone_id, credential)
         log.info(
             "MediaMTX drone authenticated",
-            extra={"ctx": {"client_ip": client_ip, "drone_id": drone_id}},
+            extra={"ctx": {"client_ip": client_ip, "drone_id": drone_id, "action": action}},
         )
         return {"message": "Authentication successful"}
     except ValueError as exc:
+        # The credential is never logged
         log.warning(
             "MediaMTX authentication rejected",
             extra={
                 "ctx": {
                     "client_ip": client_ip,
                     "drone_id": drone_id,
+                    "action": action,
+                    "path": path,
                     "error_type": type(exc).__name__,
                 }
             },
