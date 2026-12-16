@@ -82,7 +82,7 @@ def test_reconnection_to_core_after_drone_disconnection(flying_drone):
     )
     try:
         wait_for_link_status("STALE", timeout_s=30)
-    finally:    docker compose exec camera python -c "import socket; print(socket.gethostbyname('sitl'))"
+    finally:
         subprocess.run(
             ["docker", "network", "connect", drone_network, sitl_id, "--alias", "sitl"],
             check=True,
