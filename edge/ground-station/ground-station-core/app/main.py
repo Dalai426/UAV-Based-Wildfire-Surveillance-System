@@ -45,7 +45,13 @@ from app.auth.handshake import (
     complete_handshake,
 )
 from app.auth.authorize import authorize_session, authorize_media_publish
-from app.auth.db import initialise_sentinel_database, revoke_flight_session, get_active_flight
+from app.auth.db import (
+    initialise_sentinel_database,
+    revoke_flight_session,
+    get_active_flight,
+    expire_old_sessions,
+    session_key_is_active,
+)
 from app.telemetry import STALE_AFTER_S, TelemetryState, run_telemetry_forever
 from shared_logger.logger import setup_logger
 import logging
@@ -76,6 +82,9 @@ CLIP_PADDING_S = 5
 # Extra wait before fetching the clip: MediaMTX writes its recording
 # in 1-second parts, so the newest footage reaches the disk a bit later
 MEDIAMTX_WRITE_DELAY_S = 2
+
+# How often the Core checks whether the drone's session has expired
+SESSION_CHECK_INTERVAL_S = 60
 
 # A detection at most this many seconds after the previous one belongs
 # to the same fire (episode) and joins its event instead of creating one
@@ -119,6 +128,9 @@ telemetry_state = TelemetryState()
 # to tasks, so an unreferenced task could disappear mid-run
 telemetry_task = None
 
+# The task that ends expired sessions, kept so it is not garbage-collected
+session_check_task = None
+
 # The current fire episode: its event and when fire was last seen
 #
 # Kept in memory only: after a restart, the next detection
@@ -158,10 +170,11 @@ async def start_telemetry_receiver():
     responsive while telemetry keeps arriving.
     """
 
-    global telemetry_task
+    global telemetry_task, session_check_task
 
     # After a Core restart the drone may still be mid-flight with an active session:
     # restore its key, so receive_telemetry signs from the first message
+    # An expired session is not restored: get_active_flight skips it
     session = get_active_flight(DRONE_ID)
     if session is not None:
         telemetry_state.signing_key = session["session_key"]
@@ -169,6 +182,35 @@ async def start_telemetry_receiver():
 
     telemetry_task = asyncio.create_task(run_telemetry_forever(telemetry_state))
     telemetry_task.add_done_callback(_on_telemetry_done)
+
+    session_check_task = asyncio.create_task(expire_sessions_forever())
+
+
+async def end_expired_sessions():
+    """
+    End sessions that were never revoked once they are older than SESSION_MAX_AGE_S
+    """
+    for drone_id in expire_old_sessions():
+        log.warning("session expired", extra={"ctx": {"drone_id": drone_id}})
+
+    # Stop using the key once its session has ended: without a key the Core
+    # ignores all telemetry until the next handshake (see TelemetryState.update)
+    key = telemetry_state.signing_key
+    if key is not None and not session_key_is_active(key):
+        telemetry_state.signing_key = None
+        if telemetry_state.mavsdk is not None:
+            await telemetry_state.mavsdk.disable_signing()
+        log.info("MAVLink signing off, session ended")
+
+
+async def expire_sessions_forever():
+    while True:
+        await asyncio.sleep(SESSION_CHECK_INTERVAL_S)
+        try:
+            await end_expired_sessions()
+        except Exception:
+            # A failed check must not stop later checks
+            log.exception("session expiry check failed")
 
 
 # callback that catches crashes or unexpected exits
@@ -193,6 +235,8 @@ async def stop_telemetry_receiver():
     log.info("ground station core shutting down")
     if telemetry_task is not None:
         telemetry_task.cancel()
+    if session_check_task is not None:
+        session_check_task.cancel()
 
 
 @app.exception_handler(RequestValidationError)

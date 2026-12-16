@@ -107,7 +107,13 @@ class TelemetryState:
     def update(self, **fields):
         """
         Store new values, e.g. update(lat=55.76, lon=12.38).
+
+        Ignored without an active session (no signing key): only telemetry from an
+        authenticated drone counts, so unsigned messages between flights change nothing
         """
+
+        if self.signing_key is None:
+            return
 
         self._data.update(fields)
 

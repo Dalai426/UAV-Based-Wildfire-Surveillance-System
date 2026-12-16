@@ -137,6 +137,8 @@ The AI inference service reads the live video from MediaMTX inside the ground st
 
 If the Core restarts during a flight, it reads the active session's key from its database and signs again, so it never falls back to accepting unsigned telemetry (see Known Issues).
 
+Without an active session, the Core ignores all telemetry: between flights, and from a fresh start until the first handshake. A session that is never revoked, e.g. after a crash or a stopped container, expires 30 minutes after the handshake (`SESSION_MAX_AGE_S`), longer than any flight on a Mavic Air battery. The Core then stops using its key and ignores the drone's telemetry until the next handshake.
+
 ## Project Structure
 
 ```text
@@ -348,7 +350,6 @@ On the Raspberry Pi, the clock must be synced (NTP) before the drone starts: MAV
 - **The flight path matches `zenmuse.mp4`.** `flight.plan` was made to take about as long as that video (about 16 minutes). Another video whose length differs significantly needs a different flight path.
 - **The Core's messages don't reach the drone on Docker Desktop.** The drone's UDP telemetry arrives at the Core, but the Core's replies get lost in Docker Desktop's port forwarding (packet counts, 7 Dec 2026). So the Core's requests for 10 updates per second time out, and it uses ArduPilot's default rates. A TCP trial worked, but MAVLink usually runs over UDP, so it stays UDP until the test on the Pi, where the drone is a separate device.
 - **A Core restart more than a minute into a flight: no telemetry until landing.** The restarted Core signs again with the key from its database, but ArduPilot's signing clock has barely moved since the session started (it only follows newer signed messages it receives), so the Core drops all its messages as "timestamp more than a minute behind". ArduPilot would catch up from the Core's signed messages, but those don't arrive (see above). The drone keeps flying its mission, and fake telemetry is still rejected (fail secure). A restart in the first minute recovers within seconds.
-- **Telemetry is unsigned between flights.** After the revoke, both sides switch signing off, so the Core accepts any telemetry, including fake positions. No fire alerts can be faked, because the camera only streams while the drone is armed, and the next handshake switches signing on again.
 - **The revoke sends the session key itself**, over plain HTTP. An HMAC made with the key would prove the same without sending it (planned with the SENTINEL code's owner).
 
 ## Roadmap

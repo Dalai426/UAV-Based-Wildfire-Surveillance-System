@@ -25,7 +25,8 @@ Currently implemented:
 - fire episodes: one event per connected fire
 - drone authentication (Sentinel): certificate handshake that creates a flight session key, and session revocation (`/sentinel/handshake/init`, `/sentinel/handshake/complete`, `/revoke/session`)
 - gateway (nginx, port 8081): the only way into the ground station for these three endpoints
-- MAVLink 2 signing with the session key: the Core accepts only signed telemetry while a session is active
+- MAVLink 2 signing with the session key: the Core accepts only signed telemetry while a session is active, and ignores all telemetry without one
+- session expiry: a session that is never revoked (crash, aborted flight) ends 30 minutes after the handshake (`SESSION_MAX_AGE_S` in `app/auth/db.py`): from then on the Core rejects it, and a check once a minute marks it as expired and stops using its key
 - RTSPS for the drone's video (port 8322, certificate signed by the SENTINEL CA); plain RTSP (8554) only inside the ground station's Docker network
 - MediaMTX authentication: the Core decides who may use the video; only the drone may publish, with a credential derived from its session key, and only the ground station's own services may read
 
@@ -550,7 +551,6 @@ Planned additions include:
 - store the current fire episode in SQLite: it is kept in memory, so a Core restart during a fire creates a second event for it
 - save the telemetry of the clip window (`telemetry.json`) next to each clip: the event only has the position at the detection time, while the drone moves about 100 m during a 10 s clip; inside the hashed evidence folder, footage and location data are also tamper-evident together
 - revoke with an HMAC made with the session key, instead of sending the key itself over plain HTTP
-- session expiry on the ground side (time limit or no-traffic timeout), so a drone that crashes or loses power does not leave its session open
 - production transport and storage security
 
 These will be added incrementally as the local ground-station pipeline is completed and tested.
