@@ -121,7 +121,16 @@ while True:
         if len(fireFrames) >= CONFIRM_MIN:
             # X is the oldest fire frame in the window: when the fire was first seen
             detectionTime, confidence = fireFrames[0]
-            log.info("fire detected", extra={"ctx": {"frame_count": frameCount, "confidence": confidence, "detection_time": detectionTime.isoformat()}})
+            log.info(
+                "fire detected",
+                extra={
+                    "ctx": {
+                        "frame_count": frameCount,
+                        "confidence": confidence,
+                        "detection_time": detectionTime.isoformat(),
+                    }
+                },
+            )
             # Report the detection; the Core picks the clip and the drone's position at X
             payload = {
                 "detection_time": detectionTime.isoformat(),
@@ -138,7 +147,12 @@ while True:
                     timeout=5,
                 )
                 response.raise_for_status()
-                log.info("event details", extra={"ctx": {"status": response.status_code, "text": response.text}})
+                log.info(
+                    "event details",
+                    extra={
+                        "ctx": {"status": response.status_code, "text": response.text}
+                    },
+                )
             except requests.exceptions.Timeout:
                 log.warning("Timed out sending event", extra={"ctx": eventContext})
             except requests.exceptions.ConnectionError:
@@ -159,8 +173,6 @@ while True:
                     "Unexpected request failure",
                     extra={"ctx": eventContext},
                 )
-
-
 
 
 cap.release()

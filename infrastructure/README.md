@@ -6,7 +6,7 @@
 ```
 ### Creating Tunnel to the DB from Local using Bastion
 ```bash
-ssh -i ~/.ssh/aws-bastion -N -L 5432:drone-surveillance-system-eu-north-1-db.cfog8cc8ilss.eu-north-1.rds.amazonaws.com:5432 ec2-user@13.62.222.219
+ssh -i ~/.ssh/aws-bastion -N -L 5432:drone-surveillance-system-eu-north-1-db.cfog8cc8ilss.eu-north-1.rds.amazonaws.com:5432 ec2-user@13.49.70.106
 ```
 ### Showing The State of Infrastructure
 terraform show
