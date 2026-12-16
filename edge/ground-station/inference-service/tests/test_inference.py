@@ -7,6 +7,9 @@ from PIL import Image
 from torchvision.transforms import v2
 from inference import CustomModel
 
+pytestmark = [pytest.mark.unit, pytest.mark.black_box]
+
+
 def test_inference_preprocessing():
     model = CustomModel(weights_path="../models/mobilenet_v2_flame3.pth") 
     assert model is not None
