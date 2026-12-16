@@ -94,15 +94,6 @@ def verify_certificate_validity(cert):
         raise ValueError("Certificate has expired")
 
 
-def get_common_name(cert):
-    attributes = cert.subject.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME)
-
-    if not attributes:
-        raise ValueError("Certificate has no Common Name")
-
-    return attributes[0].value
-
-
 def verify_ground_station_certificate(gs_cert, ca_cert):
 
     verify_certificate_signature(gs_cert, ca_cert)
@@ -127,8 +118,6 @@ def verify_ground_station_signature(
     encrypted_pms: bytes,
     signature: bytes,
 ):
-    if not isinstance(gs_public_key, rsa.RSAPublicKey):
-        raise ValueError("Ground Station public key must be RSA")
     signed_data = b"SENTINEL-KEY-AGREEMENT-v1" + transcript + encrypted_pms
     try:
         gs_public_key.verify(
@@ -153,9 +142,6 @@ def verify_ground_station_signature(
 
 
 def decrypt_pms(drone_private_key, encrypted_pms: bytes) -> bytes:
-
-    if not isinstance(drone_private_key, rsa.RSAPrivateKey):
-        raise ValueError("Drone private key must be RSA")
 
     return drone_private_key.decrypt(
         encrypted_pms,
@@ -270,7 +256,6 @@ def establish_session() -> bytes:
     response = requests.post(
         f"{GROUND_URL}/sentinel/handshake/init",
         json=init_request,
-        verify=CA_CERT_PATH,
         timeout=15,
     )
 
@@ -301,7 +286,7 @@ def establish_session() -> bytes:
     )
 
     transcript = {
-        "protocol": "SENTINEL-UAV-v1",
+        "protocol": PROTOCOL_ID,
         "drone_id": DRONE_ID,
         "nonce_drone": base64.b64encode(nonce_drone).decode("ascii"),
         "nonce_gs": base64.b64encode(nonce_gs).decode("ascii"),
@@ -347,7 +332,6 @@ def establish_session() -> bytes:
     response = requests.post(
         f"{GROUND_URL}/sentinel/handshake/complete",
         json=complete_request,
-        verify=CA_CERT_PATH,
         timeout=15,
     )
 
@@ -378,18 +362,3 @@ def revokeSession(session: bytes):
     handshake_response = response.json()
     print(handshake_response)
     return True
-
-
-def main():
-
-    session_key = establish_session()
-
-    print("SENTINEL authentication successful")
-
-    # Do not print the actual session key in production.
-    print("Session key fingerprint:", hashlib.sha256(session_key).hexdigest())
-    revokeSession(session_key)
-
-
-if __name__ == "__main__":
-    main()

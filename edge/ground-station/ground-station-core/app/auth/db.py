@@ -5,6 +5,17 @@ import time
 # Database configuration
 DATABASE_PATH = os.environ["DATABASE_PATH"]
 
+# A session ends at the latest this long after the handshake, even without a revoke
+# Longer than any flight: a Mavic Air's battery lasts about 20 minutes
+SESSION_MAX_AGE_S = 30 * 60
+
+
+def oldest_valid_start():
+    """
+    Sessions created before this time (time.time()) have expired
+    """
+    return int(time.time()) - SESSION_MAX_AGE_S
+
 
 def get_connection():
     connection = sqlite3.connect(DATABASE_PATH)
@@ -60,8 +71,9 @@ def get_active_flight(drone_id: str):
             FROM sentinel_flights
             WHERE drone_id = ?
               AND status = 'active'
+              AND created_at >= ?
             """,
-            (drone_id,),
+            (drone_id, oldest_valid_start()),
         ).fetchone()
 
     if row is None:
@@ -70,29 +82,6 @@ def get_active_flight(drone_id: str):
     return {
         "drone_id": row["drone_id"],
         "session_key": row["session_key"],
-        "created_at": row["created_at"],
-    }
-
-
-def get_last_active_session(drone_id: str):
-    with get_connection() as conn:
-        row = conn.execute(
-            """
-            SELECT *
-            FROM sentinel_flights
-            WHERE drone_id = ?
-              AND status = 'active'
-            ORDER BY created_at DESC
-            LIMIT 1
-            """,
-            (drone_id,),
-        ).fetchone()
-    if row is None:
-        return None
-    return {
-        "drone_id": row["drone_id"],
-        "session_key": row["session_key"],
-        "status": row["status"],
         "created_at": row["created_at"],
     }
 
@@ -120,3 +109,43 @@ def revoke_flight_session(drone_id: str, localStorage: bool = True):
             )
 
         conn.commit()
+
+
+def expire_old_sessions():
+    """
+    Mark active sessions older than SESSION_MAX_AGE_S as expired, e.g. after a crash
+    or an aborted flight that never revoked. The row is kept, like a revoked one
+
+    Returns the drone IDs whose session expired
+    """
+    with get_connection() as conn:
+        rows = conn.execute(
+            """
+            UPDATE sentinel_flights
+            SET status = 'expired'
+            WHERE status = 'active'
+              AND created_at < ?
+            RETURNING drone_id
+            """,
+            (oldest_valid_start(),),
+        ).fetchall()
+        conn.commit()
+    return [row["drone_id"] for row in rows]
+
+
+def session_key_is_active(session_key: bytes) -> bool:
+    """
+    Whether this key still belongs to an active, unexpired session
+    """
+    with get_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT 1
+            FROM sentinel_flights
+            WHERE session_key = ?
+              AND status = 'active'
+              AND created_at >= ?
+            """,
+            (session_key, oldest_valid_start()),
+        ).fetchone()
+    return row is not None

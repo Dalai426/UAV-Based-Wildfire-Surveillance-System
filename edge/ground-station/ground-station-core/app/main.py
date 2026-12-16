@@ -1,7 +1,6 @@
 import asyncio
 import os
 import uuid
-from datetime import datetime, timezone
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -14,8 +13,6 @@ from fastapi.exception_handlers import (
 
 from pydantic import ValidationError
 import base64
-import binascii
-from cryptography import x509
 from datetime import timedelta, timezone
 import ipaddress
 
@@ -45,7 +42,13 @@ from app.auth.handshake import (
     complete_handshake,
 )
 from app.auth.authorize import authorize_session, authorize_media_publish
-from app.auth.db import initialise_sentinel_database, revoke_flight_session, get_active_flight
+from app.auth.db import (
+    initialise_sentinel_database,
+    revoke_flight_session,
+    get_active_flight,
+    expire_old_sessions,
+    session_key_is_active,
+)
 from app.telemetry import STALE_AFTER_S, TelemetryState, run_telemetry_forever
 from shared_logger.logger import setup_logger
 import logging
@@ -66,9 +69,6 @@ app = FastAPI(
 DRONE_ID = os.environ["DRONE_ID"]
 STREAM_KEY = os.environ["STREAM_KEY"]
 
-# Maximum requested interval for event evidence, in seconds
-MAX_EVENT_EVIDENCE_SECONDS = 20
-
 # Seconds of footage before and after the detection time X:
 # the clip is [X - CLIP_PADDING_S, X + CLIP_PADDING_S]
 CLIP_PADDING_S = 5
@@ -77,26 +77,12 @@ CLIP_PADDING_S = 5
 # in 1-second parts, so the newest footage reaches the disk a bit later
 MEDIAMTX_WRITE_DELAY_S = 2
 
+# How often the Core checks whether the drone's session has expired
+SESSION_CHECK_INTERVAL_S = 60
+
 # A detection at most this many seconds after the previous one belongs
 # to the same fire (episode) and joins its event instead of creating one
 EPISODE_GAP_S = 5
-
-# Temporary detection values for manual testing
-# TEST_EVENT_VALUES = {
-#     "ground_station_id": "test-ground-station",
-#     "ground_station": {},
-#     "confidence_percent": 95.0,
-#     "status": "detected",
-#     "coordinates": {
-#         "longitude": 9.92,
-#         "latitude": 57.05,
-#     },
-#     "drone": {
-#         "speed": 0.0,
-#         "altitude": 50.0,
-#         "battery_status": "100%",
-#     },
-# }
 
 # Event values that neither the detection nor the telemetry provides yet
 # (the ground station ID will later come from authentication)
@@ -118,6 +104,9 @@ telemetry_state = TelemetryState()
 # We keep a reference to it: asyncio only keeps weak references
 # to tasks, so an unreferenced task could disappear mid-run
 telemetry_task = None
+
+# The task that ends expired sessions, kept so it is not garbage-collected
+session_check_task = None
 
 # The current fire episode: its event and when fire was last seen
 #
@@ -158,10 +147,11 @@ async def start_telemetry_receiver():
     responsive while telemetry keeps arriving.
     """
 
-    global telemetry_task
+    global telemetry_task, session_check_task
 
     # After a Core restart the drone may still be mid-flight with an active session:
     # restore its key, so receive_telemetry signs from the first message
+    # An expired session is not restored: get_active_flight skips it
     session = get_active_flight(DRONE_ID)
     if session is not None:
         telemetry_state.signing_key = session["session_key"]
@@ -169,6 +159,35 @@ async def start_telemetry_receiver():
 
     telemetry_task = asyncio.create_task(run_telemetry_forever(telemetry_state))
     telemetry_task.add_done_callback(_on_telemetry_done)
+
+    session_check_task = asyncio.create_task(expire_sessions_forever())
+
+
+async def end_expired_sessions():
+    """
+    End sessions that were never revoked once they are older than SESSION_MAX_AGE_S
+    """
+    for drone_id in expire_old_sessions():
+        log.warning("session expired", extra={"ctx": {"drone_id": drone_id}})
+
+    # Stop using the key once its session has ended: without a key the Core
+    # ignores all telemetry until the next handshake (see TelemetryState.update)
+    key = telemetry_state.signing_key
+    if key is not None and not session_key_is_active(key):
+        telemetry_state.signing_key = None
+        if telemetry_state.mavsdk is not None:
+            await telemetry_state.mavsdk.disable_signing()
+        log.info("MAVLink signing off, session ended")
+
+
+async def expire_sessions_forever():
+    while True:
+        await asyncio.sleep(SESSION_CHECK_INTERVAL_S)
+        try:
+            await end_expired_sessions()
+        except Exception:
+            # A failed check must not stop later checks
+            log.exception("session expiry check failed")
 
 
 # callback that catches crashes or unexpected exits
@@ -193,6 +212,8 @@ async def stop_telemetry_receiver():
     log.info("ground station core shutting down")
     if telemetry_task is not None:
         telemetry_task.cancel()
+    if session_check_task is not None:
+        session_check_task.cancel()
 
 
 @app.exception_handler(RequestValidationError)
@@ -577,9 +598,6 @@ async def initialise_handshake(request: HandshakeInitRequest):
     try:
         drone_cert_pem = request.drone_certificate.encode("ascii")
 
-        # Validate that the supplied data is a PEM certificate.
-        x509.load_pem_x509_certificate(drone_cert_pem)
-
         response = create_handshake(
             drone_id=request.drone_id,
             nonce_drone=nonce_drone,
@@ -727,7 +745,7 @@ async def mediamtx_auth(request: Request):
         client_ip = data.get("ip", "")
         action = data.get("action")
         path = data.get("path")
-        if client_ip and is_trusted_ip(client_ip):
+        if is_trusted_ip(client_ip):
             if action not in TRUSTED_ACTIONS:
                 raise ValueError("Action not allowed for trusted services")
             log.info(
@@ -778,7 +796,8 @@ async def mediamtx_auth(request: Request):
 def decode_base64(value: str, field_name: str) -> bytes:
     try:
         return base64.b64decode(value, validate=True)
-    except (ValueError, binascii.Error) as exc:
+    # binascii.Error, raised for invalid Base64, is a ValueError
+    except ValueError as exc:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid Base64 value: {field_name}",

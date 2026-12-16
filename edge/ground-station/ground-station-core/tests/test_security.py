@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -94,7 +95,7 @@ def media_auth(client, monkeypatch):
     # One active session for DRONE, none for any other drone
     monkeypatch.setattr(
         authorize,
-        "get_last_active_session",
+        "get_active_flight",
         lambda drone_id: {"session_key": SESSION_KEY} if drone_id == DRONE else None,
     )
 
@@ -150,3 +151,65 @@ def test_mediamtx_demo_switch(media_auth, monkeypatch, action, expected):
         main, "TRUSTED_NETS", main.TRUSTED_NETS + [ipaddress.ip_network("172.20.0.1")]
     )
     assert media_auth(ip="172.20.0.1", action=action, user=None, password=None) == expected
+
+
+# Session expiry: a session that was never revoked ends after SESSION_MAX_AGE_S
+@pytest.fixture
+def session_db(tmp_path, monkeypatch):
+    # A fresh database and a clock the test can move forward
+    from app.auth import db
+
+    monkeypatch.setattr(db, "DATABASE_PATH", str(tmp_path / "sessions.db"))
+    db.initialise_sentinel_database()
+    clock = {"now": 1_000_000.0}
+    monkeypatch.setattr(db.time, "time", lambda: clock["now"])
+    db.save_flight_session(DRONE, SESSION_KEY)
+    return db, clock
+
+
+def test_session_active_within_max_age(session_db):
+    db, clock = session_db
+    clock["now"] += db.SESSION_MAX_AGE_S
+
+    assert db.get_active_flight(DRONE) is not None
+    assert db.expire_old_sessions() == []
+
+
+def test_session_expires_after_max_age(session_db):
+    db, clock = session_db
+    clock["now"] += db.SESSION_MAX_AGE_S + 1
+
+    assert db.get_active_flight(DRONE) is None
+    assert not db.session_key_is_active(SESSION_KEY)
+    assert db.expire_old_sessions() == [DRONE]
+
+
+def test_expired_session_cannot_revoke_or_publish(client, session_db):
+    db, clock = session_db
+    clock["now"] += db.SESSION_MAX_AGE_S + 1
+
+    revoke = client.post(
+        "/revoke/session",
+        json={"drone_id": DRONE, "session": base64.b64encode(SESSION_KEY).decode("ascii")},
+    )
+    publish = client.post(
+        "/auth/mediamtx",
+        json={"ip": "10.0.0.5", "action": "publish", "path": main.STREAM_KEY,
+              "user": DRONE, "password": CREDENTIAL},
+    )
+    assert revoke.status_code == 401
+    assert publish.status_code == 401
+
+
+@pytest.mark.parametrize("expired,key_kept", [(False, True), (True, False)])
+def test_expiry_check_ends_signing(session_db, monkeypatch, expired, key_kept):
+    # The once-a-minute check stops using the key only once its session has expired
+    db, clock = session_db
+    monkeypatch.setattr(main.telemetry_state, "signing_key", SESSION_KEY)
+    monkeypatch.setattr(main.telemetry_state, "mavsdk", None)
+    if expired:
+        clock["now"] += db.SESSION_MAX_AGE_S + 1
+
+    asyncio.run(main.end_expired_sessions())
+
+    assert (main.telemetry_state.signing_key == SESSION_KEY) is key_kept

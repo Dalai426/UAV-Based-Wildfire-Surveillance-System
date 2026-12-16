@@ -16,7 +16,6 @@ log = setup_logger(name="inference-service", level=logging.INFO)
 
 
 URL = os.environ["RTSP_URL"]
-# print("url: ", URL, flush=True)
 
 
 net = CustomModel(weights_path=os.environ["MODEL_WEIGHTS_PATH"])
@@ -114,7 +113,6 @@ while True:
             "frame_processing_ms": round((t_end_frame_processing - t_grab) * 1000, 1),
         }})
         
-        # timestamp = cap.get(cv2.CAP_PROP_POS_MSEC)
         recent.append((grabTime, probability))
         fireFrames = [(t, p) for t, p in recent if p > FIRE_THRESHOLD]
 
@@ -173,6 +171,3 @@ while True:
                     "Unexpected request failure",
                     extra={"ctx": eventContext},
                 )
-
-
-cap.release()
