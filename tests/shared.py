@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GS_DIR = ROOT / "edge/ground-station"
 DRONE_DIR = ROOT / "edge/drone"
 DB = GS_DIR / "data/database/ground-station.db"
-PLAYBACK = "http://localhost:9996"
+PLAYBACK = "http://media-server:9996"
 STREAM_KEY = "d7f3a91c"
 SITL_LAT, SITL_LON = 55.767, 12.383
 CORE = "http://127.0.0.1:8080"
@@ -80,13 +80,17 @@ def event_delivery_for_event(event_id):
 
 
 def stream_segments(after):
-    response = requests.get(
-        f"{PLAYBACK}/list",
-        params={"path": STREAM_KEY},
-        timeout=5,
+    # Asked from inside the Core: MediaMTX only lets trusted GS containers read
+    fetch = (
+        "import urllib.request; "
+        f"print(urllib.request.urlopen('{PLAYBACK}/list?path={STREAM_KEY}', timeout=5).read().decode())"
     )
-    response.raise_for_status()
-    segments = response.json()
+    result = subprocess.run(
+        ["docker", "compose", "-f", "compose.yml", "-f", "compose.test.yml",
+         "exec", "-T", "ground-station-core", "python", "-c", fetch],
+        cwd=GS_DIR, check=True, capture_output=True, text=True,
+    )
+    segments = json.loads(result.stdout)
     if not isinstance(segments, list):
         raise RuntimeError(
             f"MediaMTX returned no segment list for {STREAM_KEY}: {segments}"

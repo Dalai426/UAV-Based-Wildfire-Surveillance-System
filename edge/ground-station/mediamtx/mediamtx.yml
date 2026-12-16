@@ -30,13 +30,17 @@ rtspServerCert: /certs/mediamtx_certificate.pem
 playback: true
 playbackAddress: :9996
 
-# Authenticate access to mediaMTX using custom auth
-# authMethod: http
-# authHTTPAddress: http://ground-station-core:8080/auth/mediamtx
-# authHTTPExclude:
-#   - action: api
-#   - action: metrics
-#   - action: pprof
+# Ask the Core before every publish, read and playback (/auth/mediamtx in main.py)
+# The drone may only publish, with a credential derived from its SENTINEL session key
+# GS containers (by IP) may only read and play back
+# If the Core is down, nobody can publish or read
+authMethod: http
+authHTTPAddress: http://ground-station-core:8080/auth/mediamtx
+# Not asked for these: the API, metrics and pprof are not enabled
+authHTTPExclude:
+  - action: api
+  - action: metrics
+  - action: pprof
 
 pathDefaults:
   # Record every incoming stream automatically
@@ -70,6 +74,9 @@ pathDefaults:
   recordDeleteAfter: 10m
 
 # Accept arbitrary stream paths
-# Later authentication can restrict who may publish/read each path
+# The Core only lets the drone publish to STREAM_KEY
 paths:
   all_others:
+    # A second publisher cannot replace the drone while it streams
+    # MediaMTX's default (true) would let anyone who passes the check take over the path
+    overridePublisher: false

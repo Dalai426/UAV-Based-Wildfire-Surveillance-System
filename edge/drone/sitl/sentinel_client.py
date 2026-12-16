@@ -28,6 +28,9 @@ CA_CERT_PATH = os.environ["CA_CERT_PATH"]
 SESSION_KEY_LENGTH = 32
 PROTOCOL_ID = "SENTINEL-UAV-v1"
 
+# Label for the MediaMTX publish credential, the same bytes as in the Core (app/auth/authorize.py)
+MEDIA_PUBLISH_LABEL = b"SENTINEL-MEDIAMTX-PUBLISH-v1"
+
 
 # --------------------------------------------------
 # Load certificates and private key
@@ -208,6 +211,22 @@ def create_key_confirmation(
         hashlib.sha256,
     ).digest()
     return base64.b64encode(confirmation).decode("ascii")
+
+
+# --------------------------------------------------
+# Derive the MediaMTX publish credential
+# --------------------------------------------------
+
+
+def derive_media_credential(session_key: bytes) -> str:
+    """
+    Credential the camera uses to publish video to MediaMTX
+
+    HMAC-SHA256(session key, MEDIA_PUBLISH_LABEL) as hex, so the camera never gets the
+    session key itself, which also signs MAVLink
+    Hex fits into the stream URL as it is
+    """
+    return hmac.new(session_key, MEDIA_PUBLISH_LABEL, hashlib.sha256).hexdigest()
 
 
 def canonical_json(value: dict) -> bytes:

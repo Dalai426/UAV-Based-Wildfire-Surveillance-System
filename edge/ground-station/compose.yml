@@ -88,6 +88,9 @@ services:
       DRONE_ID: ${DRONE_ID}
       STREAM_KEY: ${STREAM_KEY}
 
+      # Demo only: set to 172.20.0.1 in .env to watch the video from this computer (see README)
+      MEDIAMTX_EXTRA_TRUSTED_IPS: ${MEDIAMTX_EXTRA_TRUSTED_IPS:-}
+
       # Internal Docker hostname for MediaMTX
       MEDIAMTX_PLAYBACK_URL: http://media-server:9996
 

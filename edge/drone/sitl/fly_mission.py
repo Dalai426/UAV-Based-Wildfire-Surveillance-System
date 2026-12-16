@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import time
 
@@ -24,6 +25,10 @@ AUTO_OPTIONS = 3
 #   RuntimeError               ground station did not activate the session
 # Any other error is a bug in the code and should stop the script
 HANDSHAKE_ERRORS = (requests.RequestException, OSError, ValueError, KeyError, RuntimeError)
+
+# Where the camera finds its MediaMTX publish credential: a folder in memory shared with
+# the camera container, which can only read it (see compose.yml)
+MEDIA_CREDENTIAL_PATH = "/media-credential/credential.json"
 
 # MAVLink signing timestamps count 10 microsecond steps since 1 January 2015 (Unix time 1420070400)
 SIGNING_EPOCH = 1420070400
@@ -261,6 +266,33 @@ def wait_until_landed(link):
             return
 
 
+def write_media_credential(session_key):
+    """
+    Give the camera the credential for publishing video to MediaMTX
+
+    Only the derived credential, never the session key, which also signs MAVLink
+    Written to a temporary file first and then renamed, so the camera never reads half a file
+    """
+    content = json.dumps({
+        "drone_id": sc.DRONE_ID,
+        "credential": sc.derive_media_credential(session_key),
+    })
+    temporary = MEDIA_CREDENTIAL_PATH + ".tmp"
+    # 0600: only the owner can read it
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w") as file:
+        file.write(content)
+    os.replace(temporary, MEDIA_CREDENTIAL_PATH)
+
+
+def remove_media_credential():
+    """Take the credential away from the camera, e.g. after the flight. No file is fine"""
+    try:
+        os.remove(MEDIA_CREDENTIAL_PATH)
+    except FileNotFoundError:
+        pass
+
+
 def end_session(session_key):
     """
     Revoke the SENTINEL session after the mission.
@@ -290,6 +322,9 @@ def main():
     link = connect()
     log("connected to flight controller")
 
+    # A credential left behind by an earlier run belongs to a session that is over
+    remove_media_credential()
+
     # 2. Initialize SENTINEL handshake
     session_key = start_session()
     log("SENTINEL session established")
@@ -297,6 +332,9 @@ def main():
     # Steps 3 to 6 run before take-off. If one of them fails, the drone stays on the ground,
     # so the session is ended instead of staying active without a flight
     try:
+        # Give the camera its MediaMTX credential before arming: it starts streaming when the drone arms
+        write_media_credential(session_key)
+        log("MediaMTX credential ready for the camera")
         # 3. Hand the session key to ArduPilot. It refuses a new key while armed, so this comes before arming
         enable_signing(link, session_key)
         log("MAVLink signing on, the flight controller signs its messages")
@@ -312,6 +350,7 @@ def main():
         arm_in_auto(link)
     except RuntimeError:
         log("mission not started, switching signing off and ending the SENTINEL session")
+        remove_media_credential()
         disable_signing(link)
         end_session(session_key)
         raise
@@ -321,7 +360,9 @@ def main():
     wait_until_landed(link)
     log("landed and disarmed, mission finished")
 
-    # 8. Switch signing off on the flight controller, then end the SENTINEL session
+    # 8. Take the camera's credential away, switch signing off on the flight controller,
+    #    then end the SENTINEL session
+    remove_media_credential()
     disable_signing(link)
     log("MAVLink signing off")
     end_session(session_key)

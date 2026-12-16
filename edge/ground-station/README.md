@@ -27,6 +27,7 @@ Currently implemented:
 - gateway (nginx, port 8081): the only way into the ground station for these three endpoints
 - MAVLink 2 signing with the session key: the Core accepts only signed telemetry while a session is active
 - RTSPS for the drone's video (port 8322, certificate signed by the SENTINEL CA); plain RTSP (8554) only inside the ground station's Docker network
+- MediaMTX authentication: the Core decides who may use the video; only the drone may publish, with a credential derived from its session key, and only the ground station's own services may read
 
 ## Services
 
@@ -41,8 +42,30 @@ It:
 - records incoming video locally
 - maintains a configurable rolling recording history
 - exposes recorded intervals through the playback API
+- asks the Core (`POST /auth/mediamtx`) whether to accept each new connection:
+  - publishing: only to `STREAM_KEY`, with the drone's ID as user and its video credential as password; the credential is `HMAC-SHA256(session key, "SENTINEL-MEDIAMTX-PUBLISH-v1")`, valid while the drone's session is active
+  - reading and playback: only the ground station's services (inference, Core), recognised by their fixed IP in the Docker network; nobody outside the ground station can watch the video (except with the demo switch below)
+  - a second publisher is refused while the drone is publishing (`overridePublisher: false`)
+  - the check happens when a connection opens: while the Core is down, no new connection is accepted, but running streams continue
+  - each connection logs one rejection with an empty `drone_id` first: RTSP clients connect without credentials, get `401`, and retry with them
 
 Rolling recording behavior and retention are configured through MediaMTX.
+
+#### Watching the video (demo only)
+
+To watch the live video from this computer, e.g. for a demonstration, add this line to `.env` and restart the Core:
+
+```bash
+MEDIAMTX_EXTRA_TRUSTED_IPS=172.20.0.1
+```
+
+```bash
+docker compose up -d ground-station-core
+```
+
+Then [VLC](https://www.videolan.org) (File → Open Network) plays `rtsps://localhost:8322/d7f3a91c`, and `curl http://localhost:9996/...` works again. VLC will likely warn about the certificate, because it does not know the SENTINEL CA. If the picture stays black, enable "Use RTP over RTSP (TCP)" in VLC's preferences (Show All → Input/Codecs → Demuxers → RTP/RTSP).
+
+Docker shows every connection from outside the ground station's network as its gateway, `172.20.0.1`. So while this line is set, the drone and any device on the same network can watch too; publishing still needs the drone's credential. Remove the line and restart the Core again after the demo. An open VLC window keeps playing until it is closed, because the check only happens when a connection opens.
 
 ### Inference Service
 
@@ -275,13 +298,11 @@ ground-station/
 ├── models/
 │   └── mobilenet_v2_flame3.pth
 ├── cloud-sync/
-├── data/
-│   ├── recordings/
-│   ├── evidence/
-│   ├── database/
-│   └── cloud-certs-placeholder/    (certificates, see Running)
-└── videos/
-    └── wildfire.mp4    (not in git, only needed for test 1)
+└── data/
+    ├── recordings/
+    ├── evidence/
+    ├── database/
+    └── cloud-certs-placeholder/    (certificates, see Running)
 ```
 
 ## Running
@@ -345,31 +366,9 @@ Application code is copied into the image. After source changes, rebuild the cha
 
 ## Testing
 
-### 1. Publish a test video
+### 1. Publish video
 
-A prerecorded video can be used to simulate the drone. Like the drone, it publishes over RTSPS and checks MediaMTX's certificate (needs ffmpeg 8 or newer):
-
-```bash
-ffmpeg \
-  -re \
-  -stream_loop -1 \
-  -i videos/wildfire.mp4 \
-  -map 0:v:0 \
-  -an \
-  -c:v copy \
-  -rtsp_transport tcp \
-  -tls_verify 1 \
-  -ca_file data/cloud-certs-placeholder/sentinel/ca_certificate.pem \
-  -verifyhost host.docker.internal \
-  -f rtsp \
-  rtsps://localhost:8322/d7f3a91c
-```
-
-`-verifyhost`: this computer connects as `localhost`, but MediaMTX's certificate is issued for `host.docker.internal`. Plain RTSP (8554) is not reachable from outside the ground station.
-
-The stream key must match the configured `STREAM_KEY`.
-
-The virtual drone's camera (`edge/drone`) publishes to the same path. Use either this test video or the drone camera, not both.
+Only the drone may publish: MediaMTX refuses a publisher without the video credential from an active flight session. Start the virtual drone (`edge/drone/README.md`); its camera starts streaming when the drone arms, about 40 seconds after the handshake.
 
 ### 2. Check that recordings are being created
 
@@ -379,21 +378,25 @@ find data/recordings -type f
 
 ### 3. Find available recording times
 
+Only the ground station's services may use the playback API, so ask from inside the Core (its image has Python but no curl):
+
 ```bash
-curl "http://localhost:9996/list?path=d7f3a91c"
+docker compose exec -T ground-station-core python -c \
+  "import urllib.request; print(urllib.request.urlopen('http://media-server:9996/list?path=d7f3a91c').read().decode())"
 ```
+
+From this computer, `curl http://localhost:9996/...` gets `401` (unless the demo switch in Watching the video is on).
 
 Use a start time contained in the returned recording range.
 
 ### 4. Test recorded video playback
 
+Also from inside the Core, saving the clip on this computer:
+
 ```bash
-curl --get http://localhost:9996/get \
-  --data-urlencode "path=d7f3a91c" \
-  --data-urlencode "start=<recorded-start-time>" \
-  --data-urlencode "duration=<seconds>" \
-  --data-urlencode "format=mp4" \
-  -o test-evidence.mp4
+docker compose exec -T ground-station-core python -c \
+  "import sys, urllib.request, urllib.parse; q = urllib.parse.urlencode({'path': 'd7f3a91c', 'start': '<recorded-start-time>', 'duration': '<seconds>', 'format': 'mp4'}); sys.stdout.buffer.write(urllib.request.urlopen('http://media-server:9996/get?' + q).read())" \
+  > test-evidence.mp4
 ```
 
 The resulting file can be checked with:
@@ -492,7 +495,7 @@ docker compose start media-server
 curl -X POST http://localhost:8080/evidence/<evidence_id>/retry
 ```
 
-The requested footage must still exist within recording retention. Restart the FFmpeg publisher if it exited when MediaMTX stopped; new recording resumes once publishing resumes.
+The requested footage must still exist within recording retention. The drone's camera restarts its stream by itself 2 seconds after it fails; new recording resumes once it publishes again.
 
 Also check invalid requests: a detection time without timezone should return `400`; missing fields, unparseable timestamps, or a confidence outside 0–100 should return `422`.
 
