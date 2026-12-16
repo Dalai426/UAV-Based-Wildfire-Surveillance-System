@@ -157,6 +157,17 @@ def run_scenario(clip, duration_s):
         inference_logs_since(t0),
     )
 
+def wait_for_link_status(expected_status, timeout_s=30):
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            t = requests.get(f"{CORE}/telemetry/latest", timeout=5).json()
+            if t["link_status"] == expected_status:
+                return
+        except requests.RequestException:
+            pass
+        time.sleep(1)
+    raise TimeoutError(f"Link status did not become {expected_status}")
 
 #####
 def post_detection(offset_s=-1.0, confidence=90):
@@ -185,6 +196,7 @@ def wait_for_evidence(event_id, timeout_s=30):
             return rows[0]
         time.sleep(1)
     raise TimeoutError(f"evidence for {event_id} stayed pending")
+
 
 
 @pytest.fixture(scope="module")
@@ -322,6 +334,27 @@ def test_event_survives_mediamtx_outage(flying_drone):
     finally:
         compose(GS_DIR, "start", "media-server")
 
+@pytest.mark.integration
+def test_reconnection_to_gsCore_after_drone_disconnection(flying_drone):
+    """After the drone disconnects and reconnects, the Core still receives
+    signed telemetry from the drone."""
+
+    sitl_id = subprocess.run(["docker", "compose", "ps", "-q", "sitl"], capture_output=True, text=True, check=True).stdout.strip()
+    assert sitl_id, "Could not find SITL container ID"
+    networks = json.loads(subprocess.run(["docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}", sitl_id], capture_output=True, text=True).stdout)
+    drone_net = next(iter(networks))
+    wait_for_link_status("OK")
+
+    subprocess.run(["docker", "network", "disconnect", drone_net, sitl_id], check=True)
+
+    wait_for_link_status("STALE", timeout_s=30)
+
+    subprocess.run(["docker", "network", "connect", drone_net, sitl_id], check=True)
+
+    wait_for_link_status("OK", timeout_s=30)
+    t = requests.get(f"{CORE}/telemetry/latest", timeout=5).json()
+    assert t["drone_id"] == "550e8400-e29b-41d4-a716-446655440000"
+    assert t["link_status"] == "OK"
 
 #####
 

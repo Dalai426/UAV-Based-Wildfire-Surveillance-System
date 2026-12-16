@@ -1,3 +1,4 @@
+import base64
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -6,6 +7,9 @@ from fastapi.testclient import TestClient
 
 
 from app import main  
+
+from app.telemetry import TelemetryState
+
 T0 = datetime(2026, 12, 11, 8, 0, 0, tzinfo=timezone.utc)
 TEL = {"lat": 55.767, "lon": 12.383, "vel_north_m_s": 3.0,
         "vel_east_m_s": 4.0, "battery_pct": 98.0, "alt_rel_home_m": 37.4}
@@ -65,6 +69,69 @@ def test_no_usable_position_creates_no_event(client, monkeypatch, telemetry):
     assert r.status_code == 409 and not client.saved
 
 
+@pytest.mark.parametrize(
+    "detection_offset,expected_latitude",
+    [(0.2, 55.767), (0.6, 55.768)],
+)
+def test_position_at_returns_nearest_sample_before_or_after_detection(
+    monkeypatch, detection_offset, expected_latitude
+):
+    arrival_times = iter((100.0, 100.8))
+    monkeypatch.setattr(main.telemetry.time, "time", lambda: next(arrival_times))
+    state = TelemetryState()
+    state.update(lat=55.767, lon=12.383)
+    state.update(lat=55.768, lon=12.384)
+
+    sample, distance = state.position_at(100.0 + detection_offset)
+
+    assert sample["lat"] == expected_latitude
+    assert distance == pytest.approx(0.2)
+
+
+def test_position_at_with_missing_history_returns_no_sample():
+    sample, distance = TelemetryState().position_at(100.0)
+
+    assert sample is None
+    assert distance is None
+
+
+@pytest.mark.parametrize(
+    "detection_time,has_sample",
+    [(102.0, True), (102.001, False)],
+)
+def test_position_at_enforces_two_second_limit(
+    monkeypatch, detection_time, has_sample
+):
+    monkeypatch.setattr(main.telemetry.time, "time", lambda: 100.0)
+    state = TelemetryState()
+    state.update(lat=TEL["lat"], lon=TEL["lon"])
+
+    sample, distance = state.position_at(detection_time)
+
+    assert (sample is not None) is has_sample
+    assert distance == pytest.approx(detection_time - 100.0)
+
+
+@pytest.mark.parametrize(
+    "distance_s,expected_status,expected_saved",
+    [(2.0, 200, 1), (2.001, 409, 0)],
+)
+def test_detection_requires_telemetry_within_two_seconds(
+    client, monkeypatch, distance_s, expected_status, expected_saved
+):
+    telemetry = TEL if distance_s <= main.STALE_AFTER_S else None
+    monkeypatch.setattr(
+        main.telemetry_state,
+        "position_at",
+        lambda ts: (telemetry, distance_s),
+    )
+
+    response = post(client, T0)
+
+    assert response.status_code == expected_status
+    assert len(client.saved) == expected_saved
+
+
 def test_event_values_computed_from_telemetry(client):
     post(client, T0)
     payload = json.loads(client.saved[0]["cloud_payload_json"])
@@ -95,3 +162,82 @@ def test_is_trusted_ip(ip, expected):
 def test_mediamtx_rejects_missing_credentials(client):
     r = client.post("/auth/mediamtx", json={"ip": "10.0.0.5"})
     assert r.status_code == 401
+
+
+def test_handshake_init_rejects_invalid_certificate(client):
+    response = client.post(
+        "/sentinel/handshake/init",
+        json={
+            "drone_id": "test-drone",
+            "nonce_drone": base64.b64encode(b"n" * 32).decode("ascii"),
+            "drone_certificate": "not a PEM certificate",
+        },
+    )
+
+    assert response.status_code == 401
+
+
+def test_handshake_complete_rejects_unknown_handshake(client):
+    response = client.post(
+        "/sentinel/handshake/complete",
+        json={
+            "handshake_id": "unknown-handshake",
+            "confirmation": base64.b64encode(b"invalid").decode("ascii"),
+        },
+    )
+
+    assert response.status_code == 401
+
+
+def test_revoke_rejects_invalid_session(client, monkeypatch):
+    def reject_session(*args, **kwargs):
+        raise ValueError("invalid session")
+
+    monkeypatch.setattr(main, "authorize_session", reject_session)
+    monkeypatch.setattr(
+        main.telemetry_state,
+        "signing_key",
+        b"active-session-key",
+    )
+    monkeypatch.setattr(
+        main,
+        "revoke_flight_session",
+        lambda *args, **kwargs: pytest.fail("invalid session was revoked"),
+    )
+
+    response = client.post(
+        "/revoke/session",
+        json={
+            "drone_id": "test-drone",
+            "session": base64.b64encode(b"invalid").decode("ascii"),
+        },
+    )
+
+    assert response.status_code == 401
+    assert main.telemetry_state.signing_key == b"active-session-key"
+
+
+def test_mediamtx_rejects_invalid_session(client, monkeypatch):
+    def reject_session(*args, **kwargs):
+        raise ValueError("invalid session")
+
+    monkeypatch.setattr(main, "authorize_session", reject_session)
+    response = client.post(
+        "/auth/mediamtx",
+        json={
+            "ip": "8.8.8.8",
+            "user": "test-drone",
+            "password": base64.b64encode(b"invalid").decode("ascii"),
+        },
+    )
+
+    assert response.status_code == 401
+
+
+def test_stored_event_payload(client):
+    post(client, T0)
+    event = client.saved[0]
+    assert event["event_id"] is not None
+    assert event["detection_time"] == T0.isoformat()
+    assert event["confidence_percent"] == 90.0
+    assert event["cloud_payload_json"] is not None
