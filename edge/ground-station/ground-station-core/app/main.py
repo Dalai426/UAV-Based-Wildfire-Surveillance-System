@@ -1,7 +1,6 @@
 import asyncio
 import os
 import uuid
-from datetime import datetime, timezone
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -14,8 +13,6 @@ from fastapi.exception_handlers import (
 
 from pydantic import ValidationError
 import base64
-import binascii
-from cryptography import x509
 from datetime import timedelta, timezone
 import ipaddress
 
@@ -72,9 +69,6 @@ app = FastAPI(
 DRONE_ID = os.environ["DRONE_ID"]
 STREAM_KEY = os.environ["STREAM_KEY"]
 
-# Maximum requested interval for event evidence, in seconds
-MAX_EVENT_EVIDENCE_SECONDS = 20
-
 # Seconds of footage before and after the detection time X:
 # the clip is [X - CLIP_PADDING_S, X + CLIP_PADDING_S]
 CLIP_PADDING_S = 5
@@ -89,23 +83,6 @@ SESSION_CHECK_INTERVAL_S = 60
 # A detection at most this many seconds after the previous one belongs
 # to the same fire (episode) and joins its event instead of creating one
 EPISODE_GAP_S = 5
-
-# Temporary detection values for manual testing
-# TEST_EVENT_VALUES = {
-#     "ground_station_id": "test-ground-station",
-#     "ground_station": {},
-#     "confidence_percent": 95.0,
-#     "status": "detected",
-#     "coordinates": {
-#         "longitude": 9.92,
-#         "latitude": 57.05,
-#     },
-#     "drone": {
-#         "speed": 0.0,
-#         "altitude": 50.0,
-#         "battery_status": "100%",
-#     },
-# }
 
 # Event values that neither the detection nor the telemetry provides yet
 # (the ground station ID will later come from authentication)
@@ -621,9 +598,6 @@ async def initialise_handshake(request: HandshakeInitRequest):
     try:
         drone_cert_pem = request.drone_certificate.encode("ascii")
 
-        # Validate that the supplied data is a PEM certificate.
-        x509.load_pem_x509_certificate(drone_cert_pem)
-
         response = create_handshake(
             drone_id=request.drone_id,
             nonce_drone=nonce_drone,
@@ -771,7 +745,7 @@ async def mediamtx_auth(request: Request):
         client_ip = data.get("ip", "")
         action = data.get("action")
         path = data.get("path")
-        if client_ip and is_trusted_ip(client_ip):
+        if is_trusted_ip(client_ip):
             if action not in TRUSTED_ACTIONS:
                 raise ValueError("Action not allowed for trusted services")
             log.info(
@@ -822,7 +796,8 @@ async def mediamtx_auth(request: Request):
 def decode_base64(value: str, field_name: str) -> bytes:
     try:
         return base64.b64decode(value, validate=True)
-    except (ValueError, binascii.Error) as exc:
+    # binascii.Error, raised for invalid Base64, is a ValueError
+    except ValueError as exc:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid Base64 value: {field_name}",
