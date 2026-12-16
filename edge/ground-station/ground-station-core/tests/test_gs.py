@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 
-from app import main  
+from app import main, telemetry
 
 from app.telemetry import TelemetryState
 
@@ -42,7 +42,7 @@ def post(client, t):
 
 def test_detections_within_gap_share_one_event(client):
     first = post(client, T0).json()
-    second = post(client, T0 + timedelta(seconds=5)).json()  # exactly the limit
+    second = post(client, T0 + timedelta(seconds=5)).json()  
     assert first["new_event"] is True
     assert second == {"event_id": first["event_id"], "new_event": False}
     assert len(client.saved) == 1
@@ -77,7 +77,7 @@ def test_position_at_returns_nearest_sample_before_or_after_detection(
     monkeypatch, detection_offset, expected_latitude
 ):
     arrival_times = iter((100.0, 100.8))
-    monkeypatch.setattr(main.telemetry.time, "time", lambda: next(arrival_times))
+    monkeypatch.setattr(telemetry.time, "time", lambda: next(arrival_times))
     state = TelemetryState()
     state.update(lat=55.767, lon=12.383)
     state.update(lat=55.768, lon=12.384)
@@ -102,7 +102,7 @@ def test_position_at_with_missing_history_returns_no_sample():
 def test_position_at_enforces_two_second_limit(
     monkeypatch, detection_time, has_sample
 ):
-    monkeypatch.setattr(main.telemetry.time, "time", lambda: 100.0)
+    monkeypatch.setattr(telemetry.time, "time", lambda: 100.0)
     state = TelemetryState()
     state.update(lat=TEL["lat"], lon=TEL["lon"])
 
@@ -135,7 +135,7 @@ def test_detection_requires_telemetry_within_two_seconds(
 def test_event_values_computed_from_telemetry(client):
     post(client, T0)
     payload = json.loads(client.saved[0]["cloud_payload_json"])
-    assert payload["drone"]["speed"] == pytest.approx(5.0)  # sqrt(3² + 4²)
+    assert payload["drone"]["speed"] == pytest.approx(5.0) 
     assert payload["drone"]["battery_status"] == "98%"
     assert payload["footage_duration"] == 10
 
@@ -238,6 +238,9 @@ def test_stored_event_payload(client):
     post(client, T0)
     event = client.saved[0]
     assert event["event_id"] is not None
-    assert event["detection_time"] == T0.isoformat()
-    assert event["confidence_percent"] == 90.0
-    assert event["cloud_payload_json"] is not None
+    payload = json.loads(event["cloud_payload_json"])
+    assert payload["event_id"] == event["event_id"]
+    assert datetime.fromisoformat(
+        payload["detection_time"].replace("Z", "+00:00")
+    ) == T0
+    assert payload["confidence_percent"] == 90.0
