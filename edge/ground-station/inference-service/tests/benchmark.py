@@ -37,13 +37,4 @@ while processed < WARMUP_FRAMES + MEASURE_FRAMES:
 
 cap.release()
 
-def report(label, values):
-    s = sorted(values)
-    p = lambda q: s[min(len(s) - 1, int(q * len(s)))]
-    print(
-        f"{label:8s} | mean={statistics.mean(s):6.1f} ms | "
-        f"p50={p(0.50):6.1f} | p95={p(0.95):6.1f} | p99={p(0.99):6.1f} | max={s[-1]:6.1f}"
-    )
-
-print(f"Measured {len(total_ms)} frames (warmup={WARMUP_FRAMES}, loop/read misses={failures})")
 print(f"Uncapped throughput: {1000.0 / statistics.mean(total_ms):.2f} FPS")
