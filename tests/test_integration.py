@@ -100,13 +100,13 @@ def stream_segments(after):
     return matching_segments
 
 
-def inference_logs_since(started_at):
+def service_logs_since(started_at, service):
     result = subprocess.run(
         [
             "docker", "compose",
             "-f", "compose.yml", "-f", "compose.test.yml",
             "logs", "--no-color",
-            "--since", started_at.isoformat(), "inference-service",
+            "--since", started_at.isoformat(), service,
         ],
         cwd=GS_DIR,
         check=True,
@@ -154,7 +154,7 @@ def run_scenario(clip, duration_s):
         segments[0][0],
         recorded_duration,
         {e: events[e] for e in set(events) - before},
-        inference_logs_since(t0),
+        service_logs_since(t0, "inference-service"),
     )
 
 
@@ -310,18 +310,112 @@ def test_detections_in_one_episode_share_an_event(flying_drone):
 
 @pytest.mark.integration
 def test_event_survives_mediamtx_outage(flying_drone):
-    """With MediaMTX stopped, the Core still saves the event and marks
-    its evidence as failed."""
-
-    time.sleep(6)
+    """Core saves the event and keeps its clip pending while retrying playback."""
+    time.sleep(6)  # Let the previous detection episode end.
     compose(GS_DIR, "stop", "media-server")
     try:
-        r = post_detection()
-        assert r.status_code == 200                
-        assert wait_for_evidence(r.json()["event_id"])["creation_status"] == "failed"
+        started_at = datetime.now(timezone.utc)
+        response = post_detection()
+        assert response.status_code == 200
+
+        event = response.json()
+        assert event["new_event"] is True
+        assert event["event_id"] in all_events()
+
+        # Two failures for this clip confirm that Core tried a second fetch.
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            logs = service_logs_since(started_at, "ground-station-core")
+            failures = [
+                line for line in logs.splitlines()
+                if "MediaMTX evidence retrieval failed" in line
+                and event["evidence_id"] in line
+            ]
+            if len(failures) >= 2:
+                break
+            time.sleep(1)
+        else:
+            pytest.fail(f"Core did not retry evidence {event['evidence_id']} within 90s")
+
+        rows = evidence_for_event(event["event_id"])
+        assert len(rows) == 1
+        assert rows[0]["creation_status"] == "pending"
     finally:
         compose(GS_DIR, "start", "media-server")
 
+
+@pytest.mark.integration
+def test_evidence_recovers_after_mediamtx_restart(flying_drone):
+    """Core recovers the original clip when MediaMTX playback returns."""
+    time.sleep(6)  # Let the previous detection episode end.
+    detection_time = datetime.now(timezone.utc)
+
+    def covers_detection(span):
+        start = datetime.fromisoformat(span["start"].replace("Z", "+00:00"))
+        end = start + timedelta(seconds=span["duration"])
+        return start <= detection_time < end
+
+    print("Waiting for MediaMTX to record the detection moment...", flush=True)
+
+    # Confirm the footage exists before taking playback offline.
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        response = requests.get(
+            f"{PLAYBACK}/list", params={"path": STREAM_KEY}, timeout=5
+        )
+        response.raise_for_status()
+        if any(covers_detection(span) for span in response.json()):
+            break
+        time.sleep(1)
+    else:
+        pytest.fail("MediaMTX did not record the detection moment")
+
+    compose(GS_DIR, "stop", "media-server")
+    try:
+        started_at = datetime.now(timezone.utc)
+        response = requests.post(
+            f"{CORE}/events",
+            json={
+                "detection_time": detection_time.isoformat(),
+                "confidence_percent": 90,
+            },
+            timeout=10,
+        )
+        response.raise_for_status()
+        event = response.json()
+        assert event["new_event"] is True
+
+        print("MediaMTX is offline. Waiting for Core's first fetch to fail...", flush=True)
+
+        # Keep playback offline until this clip's first fetch has failed.
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            logs = service_logs_since(started_at, "ground-station-core")
+            if any(
+                "MediaMTX evidence retrieval failed" in line
+                and event["evidence_id"] in line
+                for line in logs.splitlines()
+            ):
+                break
+            time.sleep(1)
+        else:
+            pytest.fail("Core did not attempt to fetch the clip during the outage")
+
+        rows = evidence_for_event(event["event_id"])
+        assert len(rows) == 1
+        assert rows[0]["creation_status"] == "pending"
+    finally:
+        compose(GS_DIR, "start", "media-server")
+
+    print("MediaMTX restarted. Waiting for Core to recover the clip...", flush=True)
+
+    # Core's automatic retry should save the same clip.
+    evidence = wait_for_evidence(event["event_id"], timeout_s=90)
+    assert evidence["creation_status"] == "ready"
+
+    clips = list(EVIDENCE_DIR.glob(f"*/{event['evidence_id']}/video.mp4"))
+    assert len(clips) == 1
+    assert clips[0].stat().st_size > 0
 
 #####
 

@@ -1,3 +1,6 @@
+# How long MediaMTX keeps rolling recordings. Evidence clips are stored separately.
+x-recording-retention: &recording-retention "600s"
+
 services:
   # MediaMTX handles:
   # - incoming live video streams
@@ -8,6 +11,9 @@ services:
     image: bluenviron/mediamtx:1
     restart: unless-stopped
     user: "10004:10004"
+    environment:
+      # MediaMTX uses this name to override pathDefaults.recordDeleteAfter.
+      MTX_PATHDEFAULTS_RECORDDELETEAFTER: *recording-retention
     networks:
       surveillance_net:
         ipv4_address: 172.20.0.10
@@ -90,6 +96,7 @@ services:
 
       # Internal Docker hostname for MediaMTX
       MEDIAMTX_PLAYBACK_URL: http://media-server:9996
+      RECORDING_RETENTION: *recording-retention
 
       # Paths inside this container
       EVIDENCE_DIR: /data/evidence
@@ -215,6 +222,11 @@ networks:
     ipam:
       config:
         - subnet: 172.20.0.0/24
+
+  default:
+    ipam:
+      config:
+        - subnet: 10.77.0.0/24
 
 volumes:
   aws-creds:

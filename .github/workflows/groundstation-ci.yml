@@ -58,6 +58,7 @@ jobs:
           STREAM_KEY: ci-stream
           DATABASE_PATH: /tmp/ground-station-test.db
           MEDIAMTX_PLAYBACK_URL: http://localhost:9996
+          RECORDING_RETENTION: "600s"
           EVIDENCE_DIR: ${{ runner.temp }}/gs-test-evidence
           CA_CERT_PATH: ${{ runner.temp }}/gs-test-certs/ca.pem
           GS_CERT_PATH: ${{ runner.temp }}/gs-test-certs/gs.pem

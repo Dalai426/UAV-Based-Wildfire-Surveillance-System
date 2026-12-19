@@ -63,11 +63,7 @@ pathDefaults:
   # Finalize recording segments approximately every five seconds
   recordSegmentDuration: 5s
 
-  # Keep rolling recordings for ten minutes
-  #
-  # MediaMTX automatically deletes recordings older than this
-  # Evidence files are stored separately and are not affected
-  recordDeleteAfter: 10m
+  # recordDeleteAfter is set by x-recording-retention in compose.yml.
 
 # Accept arbitrary stream paths
 # Later authentication can restrict who may publish/read each path
