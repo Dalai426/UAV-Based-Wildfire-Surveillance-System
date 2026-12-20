@@ -220,11 +220,18 @@ def wait_for_evidence(event_id, timeout_s=30):
     raise TimeoutError(f"evidence for {event_id} stayed pending")
 
 
-def wait_for_cloud_upload(event_id, timeout_s=60):
+def wait_for_cloud_uploads(event_id, timeout_s=60):
     deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
+    while True:
+        event = event_delivery_for_event(event_id)
         rows = evidence_for_event(event_id)
-        if rows and rows[0]["cloud_status"] == "sent":
-            return rows[0]
+        event_sent = event and event["cloud_status"] == "sent"
+        evidence_sent = rows and rows[0]["cloud_status"] == "sent"
+        if event_sent and evidence_sent:
+            return event, rows[0]
+        if time.monotonic() >= deadline:
+            raise TimeoutError(
+                f"Cloud delivery timed out for {event_id}: event={event}, evidence={rows}"
+            )
         time.sleep(1)
-    raise TimeoutError(f"evidence for {event_id} was not uploaded")
+
