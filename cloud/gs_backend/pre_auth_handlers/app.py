@@ -1,7 +1,6 @@
 from shared_configs.logger_config import logger
 import boto3
 import os
-import json
 
 cognito_client = boto3.client("cognito-idp")
 sns = boto3.client("sns", region_name="eu-north-1")
@@ -16,8 +15,6 @@ def subscribe_email(email):
         Endpoint=email,
         ReturnSubscriptionArn=True,
     )
-    logger.info(response)
-
     logger.info("Subscription requested: %s", response)
     return response["SubscriptionArn"]
 

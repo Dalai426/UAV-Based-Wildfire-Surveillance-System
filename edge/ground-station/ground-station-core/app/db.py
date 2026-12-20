@@ -213,6 +213,54 @@ def mark_evidence_ready(evidence: Evidence):
         )
 
 
+def list_pending_evidence():
+    """Load unfinished clips and their original events for startup recovery."""
+    with connect() as db:
+        rows = db.execute(
+            """
+            SELECT evidence.evidence_id, evidence.event_id, evidence.drone_id,
+                   evidence.stream_key, evidence.requested_start,
+                   evidence.requested_end, events.cloud_payload_json
+            FROM evidence
+            JOIN events ON events.event_id = evidence.event_id
+            WHERE evidence.creation_status = 'pending'
+            ORDER BY evidence.created_at, evidence.evidence_id
+            """
+        ).fetchall()
+
+        return [dict(row) for row in rows]
+
+
+def list_uploaded_evidence_for_cleanup():
+    """Find uploaded clips that still have a local file path."""
+    with connect() as db:
+        rows = db.execute(
+            """
+            SELECT evidence_id, relative_path
+            FROM evidence
+            WHERE cloud_status = 'sent'
+              AND relative_path IS NOT NULL
+            """
+        ).fetchall()
+
+        return [dict(row) for row in rows]
+
+
+def clear_local_evidence_path(evidence_id: str, relative_path: str):
+    """Clear the local path after the uploaded files have been removed."""
+    with connect() as db:
+        db.execute(
+            """
+            UPDATE evidence
+            SET relative_path = NULL
+            WHERE evidence_id = ?
+              AND cloud_status = 'sent'
+              AND relative_path = ?
+            """,
+            (evidence_id, relative_path),
+        )
+
+
 def mark_evidence_failed(evidence_id: str):
     """
     Mark evidence generation as failed.

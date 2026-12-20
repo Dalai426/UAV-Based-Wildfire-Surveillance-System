@@ -14,7 +14,7 @@ def client(monkeypatch):
     monkeypatch.setattr(main, "insert_event", lambda **kwargs: saved.append(kwargs))
     monkeypatch.setattr(main, "insert_evidence", lambda request: None)
 
-    async def no_fetch(request):
+    async def no_fetch(request, detection_time):
         pass
 
     monkeypatch.setattr(main, "fetch_evidence_later", no_fetch)

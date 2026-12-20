@@ -39,7 +39,7 @@ with open(GS_KEY_PATH, "rb") as key_file:
 # Use cache mechanisms
 pending_handshakes = {}
 
-PBKDF2_ITERATIONS = 10_000
+# PBKDF2_ITERATIONS = 10000
 SESSION_KEY_LENGTH = 32
 
 
@@ -89,9 +89,6 @@ def derive_session_key(
 
 
 def create_handshake(drone_id: str, nonce_drone: bytes, drone_cert_pem: bytes):
-    if len(nonce_drone) != 32:
-        raise ValueError("Drone nonce must be 32 bytes")
-
     drone_cert, drone_public_key = verify_drone_certificate(
         drone_cert_pem,
         CA_CERT,

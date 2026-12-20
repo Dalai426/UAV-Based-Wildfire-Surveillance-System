@@ -1,7 +1,6 @@
 import asyncio
 import os
 import uuid
-from datetime import datetime, timezone
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -14,23 +13,29 @@ from fastapi.exception_handlers import (
 
 from pydantic import ValidationError
 import base64
-import binascii
-from cryptography import x509
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 import ipaddress
+import sqlite3
 
 from app.db import (
     insert_event,
     insert_evidence,
     get_event,
     get_evidence,
+    list_pending_evidence,
     list_event_evidence,
     init_db,
     mark_evidence_failed,
     mark_evidence_ready,
+    list_uploaded_evidence_for_cleanup,
+    clear_local_evidence_path
 )
 
-from app.evidence import EvidenceUnavailableError, create_evidence
+from app.evidence import (
+    EvidenceUnavailableError, 
+    create_evidence,
+    delete_local_evidence_files
+)
 
 from app.models.evidence import CreateEvidence, Evidence
 from app.models.events import CreateEventRequest, DetectionEvent
@@ -44,8 +49,14 @@ from app.auth.handshake import (
     create_handshake,
     complete_handshake,
 )
-from app.auth.authorize import authorize_session
-from app.auth.db import initialise_sentinel_database, revoke_flight_session, get_active_flight
+from app.auth.authorize import authorize_session, authorize_media_publish
+from app.auth.db import (
+    initialise_sentinel_database,
+    revoke_flight_session,
+    get_active_flight,
+    expire_old_sessions,
+    session_key_is_active,
+)
 from app.telemetry import STALE_AFTER_S, TelemetryState, run_telemetry_forever
 from shared_logger.logger import setup_logger
 import logging
@@ -66,9 +77,6 @@ app = FastAPI(
 DRONE_ID = os.environ["DRONE_ID"]
 STREAM_KEY = os.environ["STREAM_KEY"]
 
-# Maximum requested interval for event evidence, in seconds
-MAX_EVENT_EVIDENCE_SECONDS = 20
-
 # Seconds of footage before and after the detection time X:
 # the clip is [X - CLIP_PADDING_S, X + CLIP_PADDING_S]
 CLIP_PADDING_S = 5
@@ -77,26 +85,23 @@ CLIP_PADDING_S = 5
 # in 1-second parts, so the newest footage reaches the disk a bit later
 MEDIAMTX_WRITE_DELAY_S = 2
 
+# Wait this long before retrying a temporary MediaMTX playback failure.
+EVIDENCE_RETRY_DELAY_S = 30
+
+# Core cleans up uploaded evidence at startup, then waits this many seconds between passes.
+EVIDENCE_CLEANUP_INTERVAL_S = 5 * 60
+
+# Compose passes MediaMTX's retention as whole seconds, e.g. "600s".
+# Core uses it to calculate the retry deadline from the detection time.
+RECORDING_RETENTION = timedelta(
+    seconds=int(os.environ["RECORDING_RETENTION"].removesuffix("s"))
+)
+# How often the Core checks whether the drone's session has expired
+SESSION_CHECK_INTERVAL_S = 60
+
 # A detection at most this many seconds after the previous one belongs
 # to the same fire (episode) and joins its event instead of creating one
 EPISODE_GAP_S = 5
-
-# Temporary detection values for manual testing
-# TEST_EVENT_VALUES = {
-#     "ground_station_id": "test-ground-station",
-#     "ground_station": {},
-#     "confidence_percent": 95.0,
-#     "status": "detected",
-#     "coordinates": {
-#         "longitude": 9.92,
-#         "latitude": 57.05,
-#     },
-#     "drone": {
-#         "speed": 0.0,
-#         "altitude": 50.0,
-#         "battery_status": "100%",
-#     },
-# }
 
 # Event values that neither the detection nor the telemetry provides yet
 # (the ground station ID will later come from authentication)
@@ -119,6 +124,11 @@ telemetry_state = TelemetryState()
 # to tasks, so an unreferenced task could disappear mid-run
 telemetry_task = None
 
+# Keep startup recovery tasks alive until they finish.
+evidence_recovery_tasks: set[asyncio.Task] = set()
+# The task that ends expired sessions, kept so it is not garbage-collected
+session_check_task = None
+
 # The current fire episode: its event and when fire was last seen
 #
 # Kept in memory only: after a restart, the next detection
@@ -138,14 +148,68 @@ def safe_validation_errors(exc: RequestValidationError | ValidationError):
     ]
 
 
-@app.on_event("startup")
-def startup():
-    """
-    Initialize local persistent storage when Core starts.
-    """
+def cleanup_uploaded_evidence():
+    """Remove local files for clips that Cloud Sync has uploaded."""
+    for row in list_uploaded_evidence_for_cleanup():
+        evidence_id = row["evidence_id"]
+        relative_path = row["relative_path"]
 
+        try:
+            delete_local_evidence_files(evidence_id, relative_path)
+        except (OSError, ValueError):
+            log.exception(
+                "could not delete local evidence files",
+                extra={"ctx": {"evidence_id": evidence_id}},
+            )
+            continue
+
+        clear_local_evidence_path(evidence_id, relative_path)
+
+
+async def run_evidence_cleanup(stop: asyncio.Event):
+    while not stop.is_set():
+        try:
+            await asyncio.to_thread(cleanup_uploaded_evidence)
+        except sqlite3.Error:
+            log.exception("evidence cleanup database error")
+
+        # Wait five minutes, or wake early if Core is shutting down.
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=EVIDENCE_CLEANUP_INTERVAL_S)
+        except TimeoutError:
+            continue
+        
+
+@app.on_event("startup")
+async def startup():
+    """Initialize local storage and resume unfinished evidence clips."""
     init_db()
     initialise_sentinel_database()
+
+    for row in list_pending_evidence():
+        try:
+            request = CreateEvidence.model_validate(row)
+            event = DetectionEvent.model_validate_json(row["cloud_payload_json"])
+        except ValidationError:
+            log.exception(
+                "invalid stored data for evidence recovery",
+                extra={"ctx": {"evidence_id": row["evidence_id"]}},
+            )
+            mark_evidence_failed(row["evidence_id"])
+            continue
+
+        task = asyncio.create_task(
+            fetch_evidence_later(request, event.detection_time)
+        )
+        evidence_recovery_tasks.add(task)
+        task.add_done_callback(evidence_recovery_tasks.discard)
+
+    # Start one cleanup worker for the whole ground station.
+    app.state.cleanup_stop = asyncio.Event()
+    app.state.cleanup_task = asyncio.create_task(
+        run_evidence_cleanup(app.state.cleanup_stop)
+    )
+        
     log.info("ground station core started", extra={"ctx": {"drone_id": DRONE_ID}})
 
 
@@ -158,10 +222,11 @@ async def start_telemetry_receiver():
     responsive while telemetry keeps arriving.
     """
 
-    global telemetry_task
+    global telemetry_task, session_check_task
 
     # After a Core restart the drone may still be mid-flight with an active session:
     # restore its key, so receive_telemetry signs from the first message
+    # An expired session is not restored: get_active_flight skips it
     session = get_active_flight(DRONE_ID)
     if session is not None:
         telemetry_state.signing_key = session["session_key"]
@@ -169,6 +234,35 @@ async def start_telemetry_receiver():
 
     telemetry_task = asyncio.create_task(run_telemetry_forever(telemetry_state))
     telemetry_task.add_done_callback(_on_telemetry_done)
+
+    session_check_task = asyncio.create_task(expire_sessions_forever())
+
+
+async def end_expired_sessions():
+    """
+    End sessions that were never revoked once they are older than SESSION_MAX_AGE_S
+    """
+    for drone_id in expire_old_sessions():
+        log.warning("session expired", extra={"ctx": {"drone_id": drone_id}})
+
+    # Stop using the key once its session has ended: without a key the Core
+    # ignores all telemetry until the next handshake (see TelemetryState.update)
+    key = telemetry_state.signing_key
+    if key is not None and not session_key_is_active(key):
+        telemetry_state.signing_key = None
+        if telemetry_state.mavsdk is not None:
+            await telemetry_state.mavsdk.disable_signing()
+        log.info("MAVLink signing off, session ended")
+
+
+async def expire_sessions_forever():
+    while True:
+        await asyncio.sleep(SESSION_CHECK_INTERVAL_S)
+        try:
+            await end_expired_sessions()
+        except Exception:
+            # A failed check must not stop later checks
+            log.exception("session expiry check failed")
 
 
 # callback that catches crashes or unexpected exits
@@ -185,14 +279,24 @@ def _on_telemetry_done(task: asyncio.Task):
 
 
 @app.on_event("shutdown")
-async def stop_telemetry_receiver():
+async def shutdown():
     """
-    Stop the telemetry receiver when the Core shuts down.
+    Stop telemetry and evidence recovery tasks before Core exits.
     """
 
     log.info("ground station core shutting down")
+    app.state.cleanup_stop.set()
+    await app.state.cleanup_task
+
     if telemetry_task is not None:
         telemetry_task.cancel()
+    if session_check_task is not None:
+        session_check_task.cancel()
+
+    tasks = list(evidence_recovery_tasks)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 @app.exception_handler(RequestValidationError)
@@ -293,7 +397,6 @@ async def save_evidence(request: CreateEvidence) -> Evidence:
     except (httpx.HTTPError, EvidenceUnavailableError) as exc:
         # MediaMTX could not supply footage for this detection.
         log.exception("MediaMTX evidence retrieval failed", extra={"ctx": ctx})
-        mark_evidence_failed(request.evidence_id)
 
         raise HTTPException(
             status_code=502,
@@ -319,7 +422,7 @@ async def save_evidence(request: CreateEvidence) -> Evidence:
         ) from exc
 
 
-async def fetch_evidence_later(request: CreateEvidence):
+async def fetch_evidence_later(request: CreateEvidence, detection_time: datetime):
     """
     Wait until the footage after the detection is recorded,
     then fetch it from MediaMTX and store it as evidence.
@@ -327,23 +430,47 @@ async def fetch_evidence_later(request: CreateEvidence):
 
     await asyncio.sleep(CLIP_PADDING_S + MEDIAMTX_WRITE_DELAY_S)
 
-    # A failure is already marked in the database and can be retried
-    try:
-        await save_evidence(request)
-    except HTTPException:
-        # save_evidence logs expected failures with the original exception.
-        return
-    except Exception:
-        log.exception(
-            "unexpected error creating evidence",
-            extra={
-                "ctx": {
-                    "event_id": request.event_id,
-                    "evidence_id": request.evidence_id,
-                }
-            },
-        )
-        mark_evidence_failed(request.evidence_id)
+    deadline = detection_time + RECORDING_RETENTION
+
+    while True:
+        # A failure is already marked in the database and can be retried
+        try:
+            await save_evidence(request)
+            return
+        except HTTPException as exc:
+            if exc.status_code != 502:
+                # save_evidence already marked the storage or validation failure.
+                return
+        except Exception:
+            log.exception(
+                "unexpected error creating evidence",
+                extra={
+                    "ctx": {
+                        "event_id": request.event_id,
+                        "evidence_id": request.evidence_id,
+                    }
+                },
+            )
+            mark_evidence_failed(request.evidence_id)
+            return
+        
+        # Core couldn't get the footage. Check whether there's time to try again.
+        remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
+        if remaining <= 0:
+            log.warning(
+                "evidence retry deadline reached",
+                extra={
+                    "ctx": {
+                        "event_id": request.event_id,
+                        "evidence_id": request.evidence_id,
+                    }
+                },
+            )
+            mark_evidence_failed(request.evidence_id)
+            return
+        
+        # Shorten the final wait so Core tries once more at the deadline.
+        await asyncio.sleep(min(EVIDENCE_RETRY_DELAY_S, remaining))
 
 
 @app.post("/events")
@@ -473,7 +600,7 @@ async def create_event(
     insert_evidence(evidence_request)
 
     # Fetch the clip after this answer has been sent
-    background_tasks.add_task(fetch_evidence_later, evidence_request)
+    background_tasks.add_task(fetch_evidence_later, evidence_request, detection_time)
 
     return {
         "event_id": event_id,
@@ -499,6 +626,14 @@ async def retry_evidence(evidence_id: str):
             status_code=404,
             detail="evidence not found",
         )
+    
+    # The clip is already in S3, even if its local files have been cleaned up.
+    if record["cloud_status"] == "sent":
+        return {
+            "event_id": record["event_id"],
+            "status": record["creation_status"],
+            "evidence": record,
+        }
 
     # Convert stored inputs into the request model
     # Pydantic parses the saved timestamp strings as datetimes
@@ -576,9 +711,6 @@ async def initialise_handshake(request: HandshakeInitRequest):
 
     try:
         drone_cert_pem = request.drone_certificate.encode("ascii")
-
-        # Validate that the supplied data is a PEM certificate.
-        x509.load_pem_x509_certificate(drone_cert_pem)
 
         response = create_handshake(
             drone_id=request.drone_id,
@@ -691,9 +823,13 @@ async def missionComplete(request: RevokeRequest):
         ) from exc
 
 
+# Demo only: MEDIAMTX_EXTRA_TRUSTED_IPS=172.20.0.1 in .env lets this computer watch the video (VLC)
+# Docker shows every connection from outside the GS network as its gateway, 172.20.0.1,
+# so this also lets the drone and devices on the same network watch; publishing still needs the credential
+MEDIAMTX_EXTRA_TRUSTED_IPS = os.environ.get("MEDIAMTX_EXTRA_TRUSTED_IPS", "")
 TRUSTED_NETS = [
     ipaddress.ip_network(n.strip())
-    for n in "172.20.0.10,172.20.0.11,172.20.0.12,172.20.0.13".split(",")
+    for n in f"172.20.0.10,172.20.0.11,172.20.0.12,172.20.0.13,{MEDIAMTX_EXTRA_TRUSTED_IPS}".split(",")
     if n.strip()
 ]
 
@@ -706,42 +842,54 @@ def is_trusted_ip(client_ip: str) -> bool:
         return False
 
 
+# What MediaMTX may let each client do
+# Trusted GS containers only read the live video (inference) and fetch recordings (Core)
+# The drone only publishes, and only to the configured stream path
+TRUSTED_ACTIONS = {"read", "playback"}
+
+
 @app.post("/auth/mediamtx")
 async def mediamtx_auth(request: Request):
     client_ip = None
     drone_id = None
+    action = None
+    path = None
     try:
         data = await request.json()
         client_ip = data.get("ip", "")
-        if client_ip and is_trusted_ip(client_ip):
+        action = data.get("action")
+        path = data.get("path")
+        if is_trusted_ip(client_ip):
+            if action not in TRUSTED_ACTIONS:
+                raise ValueError("Action not allowed for trusted services")
             log.info(
                 "MediaMTX trusted service authenticated",
-                extra={"ctx": {"client_ip": client_ip}},
+                extra={"ctx": {"client_ip": client_ip, "action": action}},
             )
             return {"message": f"Trusted service {client_ip}"}
+        if action != "publish" or path != STREAM_KEY:
+            raise ValueError("Drones may only publish to the stream path")
         drone_id = data.get("user")
-        session_key = data.get("password")
-        if not drone_id or not session_key:
+        credential = data.get("password")
+        if not drone_id or not credential:
             raise ValueError("Missing drone credentials")
-        authorize_session(
-            drone_id,
-            session=base64.b64decode(
-                session_key,
-                validate=True,
-            ),
-        )
+        # Credential derived from the session key, never the key itself (see authorize.py)
+        authorize_media_publish(drone_id, credential)
         log.info(
             "MediaMTX drone authenticated",
-            extra={"ctx": {"client_ip": client_ip, "drone_id": drone_id}},
+            extra={"ctx": {"client_ip": client_ip, "drone_id": drone_id, "action": action}},
         )
         return {"message": "Authentication successful"}
     except ValueError as exc:
+        # The credential is never logged
         log.warning(
             "MediaMTX authentication rejected",
             extra={
                 "ctx": {
                     "client_ip": client_ip,
                     "drone_id": drone_id,
+                    "action": action,
+                    "path": path,
                     "error_type": type(exc).__name__,
                 }
             },
@@ -762,7 +910,8 @@ async def mediamtx_auth(request: Request):
 def decode_base64(value: str, field_name: str) -> bytes:
     try:
         return base64.b64decode(value, validate=True)
-    except (ValueError, binascii.Error) as exc:
+    # binascii.Error, raised for invalid Base64, is a ValueError
+    except ValueError as exc:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid Base64 value: {field_name}",

@@ -37,9 +37,9 @@ The image is built in two stages: a build stage compiles ArduPilot once, and a s
 `fly_mission.py` does the automatic flight:
 
 1. opens a SENTINEL session with the ground station (`sentinel_client.py`, retried every 2 seconds until the ground station answers)
-2. gives ArduPilot the session key, which switches MAVLink signing on (see How the Drone Authenticates)
+2. gives ArduPilot the session key, which switches MAVLink signing on, and writes the camera's video credential (see How the Drone Authenticates)
 3. uploads `flight.plan` (a QGroundControl plan file), waits until the pre-arm checks pass and the position estimate is ready (about 40 seconds), and then arms it once in AUTO mode, so no "Need Position Estimate" warnings appear. The drone then flies the mission by itself
-4. after landing, switches signing off and revokes the session
+4. after landing, deletes the video credential, switches signing off and revokes the session
 
 If a step before take-off fails, it switches signing off, revokes the session and does not fly: no session, no flight. Once the drone is in the air, nothing on the security side changes what it does.
 
@@ -52,6 +52,7 @@ The simulated drone has no camera. The camera container fills that gap. It runs 
 - plays a recorded drone video (f.e. `zenmuse.mp4`) in real time
 - re-encodes it like a drone's on-board encoder: constant 30 FPS, a keyframe (full picture) every second, low latency, capped bitrate (default 4 Mbit/s)
 - publishes it over RTSPS (TCP, port 8322) to MediaMTX (`STREAM_KEY`), after checking MediaMTX's certificate against the SENTINEL CA (`-tls_verify 1 -ca_file`)
+- logs in to MediaMTX with the drone's ID and the video credential that `fly_mission.py` writes for it; without a credential it does not stream
 - uses Alpine 3.23 for ffmpeg 8.0: older ffmpeg versions cannot check the server certificate for RTSPS
 - restarts the stream after 2 seconds if MediaMTX is not reachable; the video then plays from the beginning
 - the container itself restarts only if `camera_control.py` crashes; a camera you stopped yourself stays stopped (`unless-stopped`)
@@ -99,7 +100,7 @@ flowchart TB
     SITL <-- "MAVLink, signed both ways<br/>UDP 14551" --> CORE
     SITL -- "SENTINEL handshake and revoke<br/>HTTP, port 8081" --> GW
     GW -- "forwards" --> CORE
-    CAM -- "H.264 video<br/>RTSPS over TCP, port 8322<br/>path /d7f3a91c" --> MTX
+    CAM -- "H.264 video, with credential<br/>RTSPS over TCP, port 8322<br/>path /d7f3a91c" --> MTX
     MTX -- "live video<br/>RTSP over TCP" --> AI
     MTX -- "evidence clips on request<br/>playback API, port 9996" --> CORE
     AI -- "fire detections<br/>POST /events" --> CORE
@@ -126,9 +127,17 @@ The AI inference service reads the live video from MediaMTX inside the ground st
    
    Signing gives integrity and authenticity, not confidentiality: the telemetry is still readable.
 3. **MAVProxy has no key.** It only forwards the bytes, so the signatures arrive untouched. If it had the key, it would sign whatever it forwards, which would let unsigned messages through.
-4. **Signing off and revoke:** after landing, `fly_mission.py` switches signing off on ArduPilot and revokes the session. The Core switches signing off too. A new flight starts with a new handshake and a new key.
+4. **Video credential:** the camera must not hold the session key, which also signs MAVLink. Instead, `fly_mission.py` derives a separate credential from it, `HMAC-SHA256(session key, "SENTINEL-MEDIAMTX-PUBLISH-v1")` (`derive_media_credential` in `sentinel_client.py`), and writes it with the drone's ID to `/media-credential/credential.json`:
+   - a Docker volume in memory (tmpfs): never on disk, gone when the drone stops
+   - `sitl` writes it (file mode 0600); `camera` mounts it read-only
+   - written after the handshake, before arming; deleted at start, on failure and after landing
+
+   The camera publishes with `rtsps://<drone ID>:<credential>@...`. MediaMTX asks the Core, which computes the same HMAC from the active session's key and compares. The credential is never logged; `stream_video.sh` prints the URL without it.
+5. **Signing off and revoke:** after landing, `fly_mission.py` switches signing off on ArduPilot and revokes the session. The Core switches signing off too. A new flight starts with a new handshake and a new key.
 
 If the Core restarts during a flight, it reads the active session's key from its database and signs again, so it never falls back to accepting unsigned telemetry (see Known Issues).
+
+Without an active session, the Core ignores all telemetry: between flights, and from a fresh start until the first handshake. A session that is never revoked, e.g. after a crash or a stopped container, expires 30 minutes after the handshake (`SESSION_MAX_AGE_S`), longer than any flight on a Mavic Air battery. The Core then stops using its key and ignores the drone's telemetry until the next handshake.
 
 ## Project Structure
 
@@ -263,20 +272,15 @@ The answer looks like this (shown formatted and commented here for better readab
 
 If the drone stops sending and no position has arrived within 2 seconds, `link_status` becomes `STALE`. When the drone is back, it returns to `OK`. `ERROR` means the Core's telemetry receiver failed; it tries to reconnect by itself every 5 seconds.
 
-### 2. Watch the live video
+### 2. Check that the video arrives
 
-Plays the stream from MediaMTX. This proves that the video gets from the drone's network to the ground station and that MediaMTX passes it on, which AI inference depends on.
-
-From outside the ground station, the video is only available over RTSPS (port 8322). This reads 5 seconds of it, checking MediaMTX's certificate like the camera does (needs ffmpeg 8 or newer, run in `edge/drone`):
+Only the ground station's own services may read the video, so by default it cannot be watched from this computer (VLC or ffmpeg get `401`; for a demo, see "Watching the video" in the ground station README). Check the logs instead, in `edge/ground-station`:
 
 ```bash
-ffmpeg -rtsp_transport tcp -tls_verify 1 -ca_file certs/ca_certificate.pem -verifyhost host.docker.internal \
-    -i rtsps://localhost:8322/d7f3a91c -t 5 -f null -
+docker compose logs ground-station-core media-server | grep -E "drone authenticated|is publishing"
 ```
 
-`-verifyhost`: this computer connects as `localhost`, but MediaMTX's certificate is issued for `host.docker.internal`. The media server's log shows `[RTSPS] ... is reading from path 'd7f3a91c'`.
-
-To watch the picture, [VLC](https://www.videolan.org) (File → Open Network) should play `rtsps://localhost:8322/d7f3a91c` (not tested yet). It will likely warn about the certificate, because it does not know the SENTINEL CA. MediaMTX only accepts RTSP over TCP. If the picture stays black, enable "Use RTP over RTSP (TCP)" in VLC's preferences (Show All → Input/Codecs → Demuxers → RTP/RTSP).
+`MediaMTX drone authenticated` (Core) and `[RTSPS] ... is publishing to path 'd7f3a91c'` (media server) show that the drone logged in and its video arrives. One `MediaMTX authentication rejected` with an empty `drone_id` before them is normal: RTSP clients first connect without credentials and retry with them after the `401`.
 
 ### 3. Check that the video keeps up in real time
 
@@ -344,10 +348,8 @@ On the Raspberry Pi, the clock must be synced (NTP) before the drone starts: MAV
 - **Start order.** Docker Desktop can't publish a UDP port while a container is already sending to it. If the ground station starts after the drone, the Core shows `NO LINK`. Fix: stop `sitl`, restart the ground station, start `sitl` again.
 - **MAVSDK renames some flight modes**: ArduPilot's GUIDED shows as `OFFBOARD`, STABILIZE as `STABILIZED`(not that important).
 - **The flight path matches `zenmuse.mp4`.** `flight.plan` was made to take about as long as that video (about 16 minutes). Another video whose length differs significantly needs a different flight path.
-- **One video source per stream path.** The ground station README's test step 1 publishes a test video to the same path (`d7f3a91c`). Use either the drone camera or that test step, not both.
 - **The Core's messages don't reach the drone on Docker Desktop.** The drone's UDP telemetry arrives at the Core, but the Core's replies get lost in Docker Desktop's port forwarding (packet counts, 7 Dec 2026). So the Core's requests for 10 updates per second time out, and it uses ArduPilot's default rates. A TCP trial worked, but MAVLink usually runs over UDP, so it stays UDP until the test on the Pi, where the drone is a separate device.
 - **A Core restart more than a minute into a flight: no telemetry until landing.** The restarted Core signs again with the key from its database, but ArduPilot's signing clock has barely moved since the session started (it only follows newer signed messages it receives), so the Core drops all its messages as "timestamp more than a minute behind". ArduPilot would catch up from the Core's signed messages, but those don't arrive (see above). The drone keeps flying its mission, and fake telemetry is still rejected (fail secure). A restart in the first minute recovers within seconds.
-- **Telemetry is unsigned between flights.** After the revoke, both sides switch signing off, so the Core accepts any telemetry, including fake positions. No fire alerts can be faked, because the camera only streams while the drone is armed, and the next handshake switches signing on again.
 - **The revoke sends the session key itself**, over plain HTTP. An HMAC made with the key would prove the same without sending it (planned with the SENTINEL code's owner).
 
 ## Roadmap
@@ -355,7 +357,6 @@ On the Raspberry Pi, the clock must be synced (NTP) before the drone starts: MAV
 Planned additions include:
 
 - encrypted telemetry (WireGuard)
-- MediaMTX authentication: RTSPS encrypts the video, but anyone who can reach port 8322 and knows the stream key can still read or publish it
 - running the drone containers on a Raspberry Pi 5 as a separate physical device, with NTP, and testing there whether the Core's UDP replies reach the drone
 - resume the video where it stopped after a camera restart: today it starts from the beginning, so the video no longer matches the flight path
 

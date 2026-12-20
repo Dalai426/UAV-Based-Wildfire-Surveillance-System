@@ -31,6 +31,7 @@ exec sim_vehicle.py \
     -v ArduCopter -f quad \
     --model "+:mavic-battery.json" \
     --custom-location="$HOME_LOCATION" \
+    --add-param-file=/etc/arducopter-telemetry.parm \
     --no-rebuild \
     -w \
     --no-extra-ports \
