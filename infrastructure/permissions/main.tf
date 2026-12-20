@@ -262,3 +262,33 @@ resource "aws_iam_role_policy_attachment" "ground_station_cloudwatch" {
   role       = aws_iam_role.iot_core_role.name
   policy_arn = aws_iam_policy.ground_station_cloudwatch.arn
 }
+
+# Dedicated IAM Role for the AWS IoT Core service to write logs
+data "aws_caller_identity" "current" {}
+resource "aws_iam_role" "iot_service_logging" {
+  name = "drone-surveillance-system-iot-service-logging"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Action = "sts:AssumeRole"
+      Effect = "Allow"
+      Principal = { Service = "iot.amazonaws.com" }
+      Condition = {
+        StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id }
+      }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "iot_service_logging" {
+  role       = aws_iam_role.iot_service_logging.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSIoTLogging"
+}
+
+resource "aws_iot_logging_options" "main" {
+  default_log_level = "INFO" # Logs both successful AssumeRoleWithCertificate (INFO) and failed cert/policy checks (ERROR)
+  role_arn          = aws_iam_role.iot_service_logging.arn
+
+  depends_on = [aws_iam_role_policy_attachment.iot_service_logging]
+}

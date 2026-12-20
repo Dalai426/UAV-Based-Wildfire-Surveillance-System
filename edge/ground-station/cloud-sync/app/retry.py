@@ -2,7 +2,6 @@ import random
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
-
 INITIAL_RETRY_SECONDS = 1
 # Limit exponential backoff to 15 minutes.
 # Server-provided Retry-After delays can exceed this.
@@ -26,9 +25,7 @@ def parse_retry_after(value: str | None) -> timedelta | None:
             if retry_at.tzinfo is None:
                 retry_at = retry_at.replace(tzinfo=timezone.utc)
 
-            seconds = (
-                retry_at - datetime.now(timezone.utc)
-            ).total_seconds()
+            seconds = (retry_at - datetime.now(timezone.utc)).total_seconds()
         except (ValueError, TypeError, OverflowError):
             return None
 
@@ -60,10 +57,7 @@ def retry_delay(
     if status_code in {429, 503} and retry_after is not None:
         return max(minimum_delay, retry_after)
 
-    use_backoff = (
-        status_code is None
-        or status_code in BACKOFF_STATUS_CODES
-    )
+    use_backoff = status_code is None or status_code in BACKOFF_STATUS_CODES
 
     if use_backoff:
         delay_seconds = INITIAL_RETRY_SECONDS
@@ -82,6 +76,4 @@ def retry_delay(
     # Use 80–100% of the selected delay, while keeping a one-second minimum.
     jittered_seconds = random.uniform(delay_seconds * 0.8, delay_seconds)
 
-    return timedelta(
-        seconds=max(INITIAL_RETRY_SECONDS, jittered_seconds)
-    )
+    return timedelta(seconds=max(INITIAL_RETRY_SECONDS, jittered_seconds))
