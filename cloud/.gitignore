@@ -11,6 +11,7 @@ Thumbs.db
 !.vscode/extensions.json  # Allow sharing recommended team extensions
 *.code-workspace
 
+*.csv
 
 .idea/
 *.iws
