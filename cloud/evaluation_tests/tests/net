@@ -1,0 +1,5 @@
+tc qdisc replace dev eth0 root netem \
+    delay 100ms 30ms \
+    loss 2%
+    
+tc qdisc show dev eth0
