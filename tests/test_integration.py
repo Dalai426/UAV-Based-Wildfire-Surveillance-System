@@ -5,7 +5,7 @@ import time
 import pytest
 import requests
 
-from tests.shared import (
+from shared import (
     CORE,
     EVIDENCE_DIR,
     GS_DIR,
@@ -67,4 +67,3 @@ def test_detections_in_one_episode_share_an_event(flying_drone):
     first = post_detection().json()
     second = post_detection(offset_s=0).json()
     assert second == {"event_id": first["event_id"], "new_event": False}
-

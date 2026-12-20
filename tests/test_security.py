@@ -1,7 +1,7 @@
 import pytest
 import requests
 
-from tests.shared import CORE, GATEWAY
+from shared import CORE, GATEWAY
 
 
 pytestmark = [

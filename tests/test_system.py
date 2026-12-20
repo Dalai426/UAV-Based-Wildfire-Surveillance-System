@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from tests.shared import SCENARIOS, SITL_LAT, SITL_LON, evidence_for_event, run_scenario
+from shared import SCENARIOS, SITL_LAT, SITL_LON, evidence_for_event, run_scenario
 
 
 pytestmark = [

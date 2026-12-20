@@ -2,7 +2,7 @@ import time
 
 import pytest
 
-from tests.shared import (
+from shared import (
     DRONE_DIR,
     GS_DIR,
     NEUTRAL_CLIP,

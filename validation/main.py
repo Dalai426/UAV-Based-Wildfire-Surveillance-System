@@ -8,14 +8,15 @@ from pathlib import Path
 import re, statistics
 from datetime import datetime, timezone
 
+import threading
+
 
 REQUIRED_FIELDS = (
     "scenario_id",
     "category",
     "video_file",
     "outcome",
-    "events_count",
-    "time_to_alert_sec",
+    "events_count"
 )
 
 VALIDATION_DIR = Path(__file__).resolve().parent
@@ -37,6 +38,48 @@ EVENTS_DATABASE = (
 FRAME_MS = re.compile(r'"?frame_processing_ms"?\s*[:=]\s*([\d.]+)')
 DECODE_MS = re.compile(r'"?decode_ms"?\s*[:=]\s*([\d.]+)')
 PREDICTION_MS = re.compile(r'"?predict_ms"?\s*[:=]\s*([\d.]+)')
+TIMESTAMP = re.compile(r'"?timestamp"?\s*[:=]\s*"?([^",\s}]+)"?')
+
+
+
+def parse_mib(text):
+    val_str = text.split("/")[0].strip()
+    for unit, mult in (("GiB", 1024), ("MiB", 1), ("KiB", 1/1024), ("GB", 953.67), ("MB", 0.9537), ("kB", 1/1024), ("B", 1/(1024*1024))):
+        if val_str.endswith(unit):
+            return float(val_str[:-len(unit)]) * mult
+    return 0.0
+
+class ResourceMonitor:
+    def __init__(self, containers):
+        self.containers = containers
+        self.samples = {c: [] for c in containers}
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self):
+        cmd = ["docker", "stats", "--no-stream", "--format", "{{json .}}", *self.containers]
+        while not self._stop.is_set():
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            for line in res.stdout.splitlines():
+                row = json.loads(line)
+                name = row["Name"]
+                if name in self.samples:
+                    cpu = float(row["CPUPerc"].rstrip("%"))
+                    mem = parse_mib(row["MemUsage"])
+                    self.samples[name].append((cpu, mem))
+
+    def start(self):
+        self._thread.start()
+
+    def stop_and_print(self):
+        self._stop.set()
+        self._thread.join(timeout=5)
+        for name, pts in self.samples.items():
+            if not pts:
+                continue
+            cpus, mems = zip(*pts)
+
+            print(f"  {name}: CPU={statistics.mean(cpus):.1f}% (max {max(cpus):.1f}%), Mem={statistics.mean(mems):.1f} MiB (max {max(mems):.1f} MiB)")
 
 def frame_times_ms(since):
     """(total_ms, decode_ms, predict_ms) for every 'frame processed' line logged since `since`."""
@@ -57,11 +100,13 @@ def frame_times_ms(since):
         m_total = FRAME_MS.search(line)
         m_decode = DECODE_MS.search(line)
         m_predict = PREDICTION_MS.search(line)
-        if m_total and m_decode and m_predict:
+        timestamp = TIMESTAMP.search(line)
+        if m_total and m_decode and m_predict and timestamp:
             timings.append((
                 float(m_total.group(1)),
                 float(m_decode.group(1)),
                 float(m_predict.group(1)),
+                datetime.fromisoformat(timestamp.group(1))
             ))
     return timings
 
@@ -70,23 +115,43 @@ def print_frame_timing(times, warmup=5):
     times = times[warmup:]
     if not times:
         print("  frame timing: no 'frame processed' lines found")
-        return
+        return None
 
-    totals, decodes, predicts = zip(*times)
+    totals, decodes, predicts, timestamps = zip(*times)
+    n = len(times)
+
     avg_total = statistics.mean(totals)
     avg_decode = statistics.mean(decodes)
     avg_predict = statistics.mean(predicts)
+
+    std_total = statistics.stdev(totals) if n >= 2 else 0.0
+    std_decode = statistics.stdev(decodes) if n >= 2 else 0.0
+    std_predict = statistics.stdev(predicts) if n >= 2 else 0.0
+
+    elapsed = (timestamps[-1] - timestamps[0]).total_seconds()
+    achieved_fps = (n - 1) / elapsed if elapsed > 0 else 0.0
+
     print(
-        f"Avg processing time:  "
-        f"total={avg_total:.0f} ms, "
-        f"decode={avg_decode:.0f} ms, "
-        f"predict={avg_predict:.0f} ms"
+        f"Frames count: {n}, Achieved FPS: {achieved_fps:.2f}"
+    )
+    print(
+        f"  Avg processing time: "
+        f"total={avg_total:.1f} ms (min={min(totals):.1f}, max={max(totals):.1f}), "
+        f"decode={avg_decode:.1f} ms, "
+        f"predict={avg_predict:.1f} ms"
     )
 
     return {
+        "count": n,
         "total": avg_total,
+        "total_std": std_total,
+        "total_min": min(totals),
+        "total_max": max(totals),
         "decode": avg_decode,
-        "predict": avg_predict
+        "decode_std": std_decode,
+        "predict": avg_predict,
+        "predict_std": std_predict,
+        "achieved_fps": achieved_fps,
     }
 
 def wait_for_events_database(timeout=30):
@@ -151,19 +216,29 @@ def print_scenario_events(record, previous_event_ids):
     )
     if not new_events:
         print("  No alerts recorded.")
-        return
+        return []
 
+    delays = []
     for event in new_events:
+        alert = json.loads(event["cloud_payload_json"])
+        created_at = datetime.fromisoformat(event["created_at"].replace("Z", "+00:00"))
+        detection_time = datetime.fromisoformat(alert["detection_time"].replace("Z", "+00:00"))
+        delay_s = (created_at - detection_time).total_seconds()
+        delays.append(delay_s)
+
+        print(f"  Event creation delay (3-of-5 + HTTP): {delay_s:.3f} s")
         print(
             json.dumps(
                 {
                     "event_id": event["event_id"],
                     "created_at": event["created_at"],
-                    "alert": json.loads(event["cloud_payload_json"]),
+                    "alert": alert,
                 },
                 indent=2,
             )
         )
+
+    return delays
 
 
 def main():
@@ -193,6 +268,7 @@ def main():
             return
 
     scenario_timings = []
+    event_delays = []
 
     for index, record in enumerate(records):
         video_file = str(record["video_file"])
@@ -225,15 +301,26 @@ def main():
                 "up", "-d"
             ]
 
+            time.sleep(5)
+
             run_drone_command = [
                 "docker", "compose", "-f", str(DRONE_COMPOSE),
                 "up", "-d", "camera", "sitl",
             ]
-            
+
             subprocess.run(run_ground_station_command, check=True)
             wait_for_events_database()
             previous_event_ids = set(read_events())
             time.sleep(5)
+            GS_CONTAINERS_LIST  = subprocess.run(
+                ["docker", "compose", "-f", str(GROUND_STATION_COMPOSE), "ps", "--format", "{{.Name}}"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.splitlines()
+
+            monitor = ResourceMonitor(GS_CONTAINERS_LIST)
+            monitor.start()
 
             subprocess.run(run_drone_command, check=True)
             logs = subprocess.Popen(
@@ -266,7 +353,12 @@ def main():
                 ["docker", "compose", "-f", str(DRONE_COMPOSE), "stop"],
                 check=True,
             )
-            
+
+            subprocess.run(
+                ["docker", "compose", "-f", str(GROUND_STATION_COMPOSE), "stop"],
+                check=True,
+            )
+
             time.sleep(10)
             processing_times = frame_times_ms(since)
         except (
@@ -278,11 +370,16 @@ def main():
         ) as error:
             print(f"Scenario failed: {error}")
             return
+        finally:
+            if monitor is not None:
+                monitor.stop_and_print()
 
         try:
-            print_scenario_events(record, previous_event_ids)
+            delays = print_scenario_events(record, previous_event_ids)
+            event_delays.extend(delays)
             avg_timings = print_frame_timing(processing_times)
-            scenario_timings.append(avg_timings)
+            if avg_timings is not None:
+                scenario_timings.append(avg_timings)
         except (OSError, sqlite3.Error, json.JSONDecodeError) as error:
             print(f"Could not read scenario events: {error}")
             return
@@ -302,6 +399,14 @@ def main():
             f"predict={avg_predict:.0f} ms"
         )
 
+        if event_delays:
+            std_delay = statistics.stdev(event_delays) if len(event_delays) >= 2 else 0.0
+            print(
+                f"Overall event creation delay ({len(event_delays)} event(s)): "
+                f"mean={statistics.mean(event_delays):.3f}±{std_delay:.3f} s "
+                f"(min={min(event_delays):.3f}, max={max(event_delays):.3f})"
+            )
+
 
         subprocess.run(
             ["docker", "compose", "-f", str(GROUND_STATION_COMPOSE), "stop"],
@@ -310,5 +415,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-    

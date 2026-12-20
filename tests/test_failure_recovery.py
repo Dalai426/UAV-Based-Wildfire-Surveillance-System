@@ -5,7 +5,7 @@ import time
 import pytest
 import requests
 
-from tests.shared import (
+from shared import (
     CORE,
     DRONE_DIR,
     GS_DIR,
