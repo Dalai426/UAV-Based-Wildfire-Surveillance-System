@@ -54,6 +54,7 @@ def test_startup_resumes_pending_evidence(client, monkeypatch):
     }
 
     # Simulate what Core finds in SQLite after a restart.
+    monkeypatch.setattr(main, "run_evidence_cleanup", AsyncMock())
     monkeypatch.setattr(main, "init_db", lambda: None)
     monkeypatch.setattr(main, "initialise_sentinel_database", lambda: None)
     monkeypatch.setattr(main, "list_pending_evidence", lambda: [pending_row])

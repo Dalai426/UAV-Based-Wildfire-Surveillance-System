@@ -2,6 +2,7 @@ import hashlib
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import errno
 
 import httpx
 
@@ -23,6 +24,35 @@ TEMP_DIR.mkdir(parents=True, exist_ok=True)
 
 class EvidenceUnavailableError(Exception):
     pass
+
+
+def delete_local_evidence_files(evidence_id: str, relative_path: str) -> None:
+    """Delete the video and metadata for one uploaded clip."""
+    path = Path(relative_path)
+
+    # Core stores clips as <date>/<evidence_id>/video.mp4.
+    if len(path.parts) != 3 or path.parts[1:] != (evidence_id, "video.mp4"):
+        raise ValueError(f"Unexpected evidence path: {relative_path}")
+
+    root = EVIDENCE_DIR.resolve()
+    clip_dir = root / path.parent
+    if clip_dir.resolve() != clip_dir or not clip_dir.is_relative_to(root):
+        raise ValueError(f"Invalid evidence directory: {clip_dir}")
+
+    (clip_dir / "video.mp4").unlink(missing_ok=True)
+    (clip_dir / "metadata.json").unlink(missing_ok=True)
+
+    try:
+        clip_dir.rmdir()
+    except FileNotFoundError:
+        pass  # A previous cleanup already removed it.
+
+    # Remove the date folder only when its last clip is gone.
+    try:
+        clip_dir.parent.rmdir()
+    except OSError as exc:
+        if exc.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
+            raise
 
 
 async def available_window(request, detection_time):

@@ -231,6 +231,36 @@ def list_pending_evidence():
         return [dict(row) for row in rows]
 
 
+def list_uploaded_evidence_for_cleanup():
+    """Find uploaded clips that still have a local file path."""
+    with connect() as db:
+        rows = db.execute(
+            """
+            SELECT evidence_id, relative_path
+            FROM evidence
+            WHERE cloud_status = 'sent'
+              AND relative_path IS NOT NULL
+            """
+        ).fetchall()
+
+        return [dict(row) for row in rows]
+
+
+def clear_local_evidence_path(evidence_id: str, relative_path: str):
+    """Clear the local path after the uploaded files have been removed."""
+    with connect() as db:
+        db.execute(
+            """
+            UPDATE evidence
+            SET relative_path = NULL
+            WHERE evidence_id = ?
+              AND cloud_status = 'sent'
+              AND relative_path = ?
+            """,
+            (evidence_id, relative_path),
+        )
+
+
 def mark_evidence_failed(evidence_id: str):
     """
     Mark evidence generation as failed.

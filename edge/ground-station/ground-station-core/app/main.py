@@ -18,6 +18,7 @@ import binascii
 from cryptography import x509
 from datetime import timedelta, timezone
 import ipaddress
+import sqlite3
 
 from app.db import (
     insert_event,
@@ -29,9 +30,15 @@ from app.db import (
     init_db,
     mark_evidence_failed,
     mark_evidence_ready,
+    list_uploaded_evidence_for_cleanup,
+    clear_local_evidence_path
 )
 
-from app.evidence import EvidenceUnavailableError, create_evidence
+from app.evidence import (
+    EvidenceUnavailableError, 
+    create_evidence,
+    delete_local_evidence_files
+)
 
 from app.models.evidence import CreateEvidence, Evidence
 from app.models.events import CreateEventRequest, DetectionEvent
@@ -80,6 +87,9 @@ MEDIAMTX_WRITE_DELAY_S = 2
 
 # Wait this long before retrying a temporary MediaMTX playback failure.
 EVIDENCE_RETRY_DELAY_S = 30
+
+# Core cleans up uploaded evidence at startup, then waits this many seconds between passes.
+EVIDENCE_CLEANUP_INTERVAL_S = 5 * 60
 
 # Compose passes MediaMTX's retention as whole seconds, e.g. "600s".
 # Core uses it to calculate the retry deadline from the detection time.
@@ -151,6 +161,38 @@ def safe_validation_errors(exc: RequestValidationError | ValidationError):
     ]
 
 
+def cleanup_uploaded_evidence():
+    """Remove local files for clips that Cloud Sync has uploaded."""
+    for row in list_uploaded_evidence_for_cleanup():
+        evidence_id = row["evidence_id"]
+        relative_path = row["relative_path"]
+
+        try:
+            delete_local_evidence_files(evidence_id, relative_path)
+        except (OSError, ValueError):
+            log.exception(
+                "could not delete local evidence files",
+                extra={"ctx": {"evidence_id": evidence_id}},
+            )
+            continue
+
+        clear_local_evidence_path(evidence_id, relative_path)
+
+
+async def run_evidence_cleanup(stop: asyncio.Event):
+    while not stop.is_set():
+        try:
+            await asyncio.to_thread(cleanup_uploaded_evidence)
+        except sqlite3.Error:
+            log.exception("evidence cleanup database error")
+
+        # Wait five minutes, or wake early if Core is shutting down.
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=EVIDENCE_CLEANUP_INTERVAL_S)
+        except TimeoutError:
+            continue
+        
+
 @app.on_event("startup")
 async def startup():
     """Initialize local storage and resume unfinished evidence clips."""
@@ -174,6 +216,13 @@ async def startup():
         )
         evidence_recovery_tasks.add(task)
         task.add_done_callback(evidence_recovery_tasks.discard)
+
+    # Start one cleanup worker for the whole ground station.
+    app.state.cleanup_stop = asyncio.Event()
+    app.state.cleanup_task = asyncio.create_task(
+        run_evidence_cleanup(app.state.cleanup_stop)
+    )
+        
     log.info("ground station core started", extra={"ctx": {"drone_id": DRONE_ID}})
 
 
@@ -219,6 +268,9 @@ async def shutdown():
     """
 
     log.info("ground station core shutting down")
+    app.state.cleanup_stop.set()
+    await app.state.cleanup_task
+
     if telemetry_task is not None:
         telemetry_task.cancel()
 
@@ -555,6 +607,14 @@ async def retry_evidence(evidence_id: str):
             status_code=404,
             detail="evidence not found",
         )
+    
+    # The clip is already in S3, even if its local files have been cleaned up.
+    if record["cloud_status"] == "sent":
+        return {
+            "event_id": record["event_id"],
+            "status": record["creation_status"],
+            "evidence": record,
+        }
 
     # Convert stored inputs into the request model
     # Pydantic parses the saved timestamp strings as datetimes
