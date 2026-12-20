@@ -66,6 +66,7 @@ COPY --from=build /home/ardupilot/ardupilot/build/sitl/bin/arducopter /ardupilot
 COPY --from=build /home/ardupilot/ardupilot/Tools/autotest /ardupilot/Tools/autotest
 
 COPY start_sitl.sh /usr/local/bin/start_sitl.sh
+COPY telemetry.parm /etc/arducopter-telemetry.parm
 
 # The flight path and the script that flies it on every start. COPY creates /missions
 COPY --chown=root:drone --chmod=0640 flight.plan /missions/flight.plan
