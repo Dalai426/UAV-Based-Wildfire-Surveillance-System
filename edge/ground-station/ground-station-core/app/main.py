@@ -13,21 +13,29 @@ from fastapi.exception_handlers import (
 
 from pydantic import ValidationError
 import base64
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 import ipaddress
+import sqlite3
 
 from app.db import (
     insert_event,
     insert_evidence,
     get_event,
     get_evidence,
+    list_pending_evidence,
     list_event_evidence,
     init_db,
     mark_evidence_failed,
     mark_evidence_ready,
+    list_uploaded_evidence_for_cleanup,
+    clear_local_evidence_path
 )
 
-from app.evidence import EvidenceUnavailableError, create_evidence
+from app.evidence import (
+    EvidenceUnavailableError, 
+    create_evidence,
+    delete_local_evidence_files
+)
 
 from app.models.evidence import CreateEvidence, Evidence
 from app.models.events import CreateEventRequest, DetectionEvent
@@ -77,6 +85,17 @@ CLIP_PADDING_S = 5
 # in 1-second parts, so the newest footage reaches the disk a bit later
 MEDIAMTX_WRITE_DELAY_S = 2
 
+# Wait this long before retrying a temporary MediaMTX playback failure.
+EVIDENCE_RETRY_DELAY_S = 30
+
+# Core cleans up uploaded evidence at startup, then waits this many seconds between passes.
+EVIDENCE_CLEANUP_INTERVAL_S = 5 * 60
+
+# Compose passes MediaMTX's retention as whole seconds, e.g. "600s".
+# Core uses it to calculate the retry deadline from the detection time.
+RECORDING_RETENTION = timedelta(
+    seconds=int(os.environ["RECORDING_RETENTION"].removesuffix("s"))
+)
 # How often the Core checks whether the drone's session has expired
 SESSION_CHECK_INTERVAL_S = 60
 
@@ -105,6 +124,8 @@ telemetry_state = TelemetryState()
 # to tasks, so an unreferenced task could disappear mid-run
 telemetry_task = None
 
+# Keep startup recovery tasks alive until they finish.
+evidence_recovery_tasks: set[asyncio.Task] = set()
 # The task that ends expired sessions, kept so it is not garbage-collected
 session_check_task = None
 
@@ -127,14 +148,68 @@ def safe_validation_errors(exc: RequestValidationError | ValidationError):
     ]
 
 
-@app.on_event("startup")
-def startup():
-    """
-    Initialize local persistent storage when Core starts.
-    """
+def cleanup_uploaded_evidence():
+    """Remove local files for clips that Cloud Sync has uploaded."""
+    for row in list_uploaded_evidence_for_cleanup():
+        evidence_id = row["evidence_id"]
+        relative_path = row["relative_path"]
 
+        try:
+            delete_local_evidence_files(evidence_id, relative_path)
+        except (OSError, ValueError):
+            log.exception(
+                "could not delete local evidence files",
+                extra={"ctx": {"evidence_id": evidence_id}},
+            )
+            continue
+
+        clear_local_evidence_path(evidence_id, relative_path)
+
+
+async def run_evidence_cleanup(stop: asyncio.Event):
+    while not stop.is_set():
+        try:
+            await asyncio.to_thread(cleanup_uploaded_evidence)
+        except sqlite3.Error:
+            log.exception("evidence cleanup database error")
+
+        # Wait five minutes, or wake early if Core is shutting down.
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=EVIDENCE_CLEANUP_INTERVAL_S)
+        except TimeoutError:
+            continue
+        
+
+@app.on_event("startup")
+async def startup():
+    """Initialize local storage and resume unfinished evidence clips."""
     init_db()
     initialise_sentinel_database()
+
+    for row in list_pending_evidence():
+        try:
+            request = CreateEvidence.model_validate(row)
+            event = DetectionEvent.model_validate_json(row["cloud_payload_json"])
+        except ValidationError:
+            log.exception(
+                "invalid stored data for evidence recovery",
+                extra={"ctx": {"evidence_id": row["evidence_id"]}},
+            )
+            mark_evidence_failed(row["evidence_id"])
+            continue
+
+        task = asyncio.create_task(
+            fetch_evidence_later(request, event.detection_time)
+        )
+        evidence_recovery_tasks.add(task)
+        task.add_done_callback(evidence_recovery_tasks.discard)
+
+    # Start one cleanup worker for the whole ground station.
+    app.state.cleanup_stop = asyncio.Event()
+    app.state.cleanup_task = asyncio.create_task(
+        run_evidence_cleanup(app.state.cleanup_stop)
+    )
+        
     log.info("ground station core started", extra={"ctx": {"drone_id": DRONE_ID}})
 
 
@@ -204,16 +279,24 @@ def _on_telemetry_done(task: asyncio.Task):
 
 
 @app.on_event("shutdown")
-async def stop_telemetry_receiver():
+async def shutdown():
     """
-    Stop the telemetry receiver when the Core shuts down.
+    Stop telemetry and evidence recovery tasks before Core exits.
     """
 
     log.info("ground station core shutting down")
+    app.state.cleanup_stop.set()
+    await app.state.cleanup_task
+
     if telemetry_task is not None:
         telemetry_task.cancel()
     if session_check_task is not None:
         session_check_task.cancel()
+
+    tasks = list(evidence_recovery_tasks)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 @app.exception_handler(RequestValidationError)
@@ -314,7 +397,6 @@ async def save_evidence(request: CreateEvidence) -> Evidence:
     except (httpx.HTTPError, EvidenceUnavailableError) as exc:
         # MediaMTX could not supply footage for this detection.
         log.exception("MediaMTX evidence retrieval failed", extra={"ctx": ctx})
-        mark_evidence_failed(request.evidence_id)
 
         raise HTTPException(
             status_code=502,
@@ -340,7 +422,7 @@ async def save_evidence(request: CreateEvidence) -> Evidence:
         ) from exc
 
 
-async def fetch_evidence_later(request: CreateEvidence):
+async def fetch_evidence_later(request: CreateEvidence, detection_time: datetime):
     """
     Wait until the footage after the detection is recorded,
     then fetch it from MediaMTX and store it as evidence.
@@ -348,23 +430,47 @@ async def fetch_evidence_later(request: CreateEvidence):
 
     await asyncio.sleep(CLIP_PADDING_S + MEDIAMTX_WRITE_DELAY_S)
 
-    # A failure is already marked in the database and can be retried
-    try:
-        await save_evidence(request)
-    except HTTPException:
-        # save_evidence logs expected failures with the original exception.
-        return
-    except Exception:
-        log.exception(
-            "unexpected error creating evidence",
-            extra={
-                "ctx": {
-                    "event_id": request.event_id,
-                    "evidence_id": request.evidence_id,
-                }
-            },
-        )
-        mark_evidence_failed(request.evidence_id)
+    deadline = detection_time + RECORDING_RETENTION
+
+    while True:
+        # A failure is already marked in the database and can be retried
+        try:
+            await save_evidence(request)
+            return
+        except HTTPException as exc:
+            if exc.status_code != 502:
+                # save_evidence already marked the storage or validation failure.
+                return
+        except Exception:
+            log.exception(
+                "unexpected error creating evidence",
+                extra={
+                    "ctx": {
+                        "event_id": request.event_id,
+                        "evidence_id": request.evidence_id,
+                    }
+                },
+            )
+            mark_evidence_failed(request.evidence_id)
+            return
+        
+        # Core couldn't get the footage. Check whether there's time to try again.
+        remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
+        if remaining <= 0:
+            log.warning(
+                "evidence retry deadline reached",
+                extra={
+                    "ctx": {
+                        "event_id": request.event_id,
+                        "evidence_id": request.evidence_id,
+                    }
+                },
+            )
+            mark_evidence_failed(request.evidence_id)
+            return
+        
+        # Shorten the final wait so Core tries once more at the deadline.
+        await asyncio.sleep(min(EVIDENCE_RETRY_DELAY_S, remaining))
 
 
 @app.post("/events")
@@ -494,7 +600,7 @@ async def create_event(
     insert_evidence(evidence_request)
 
     # Fetch the clip after this answer has been sent
-    background_tasks.add_task(fetch_evidence_later, evidence_request)
+    background_tasks.add_task(fetch_evidence_later, evidence_request, detection_time)
 
     return {
         "event_id": event_id,
@@ -520,6 +626,14 @@ async def retry_evidence(evidence_id: str):
             status_code=404,
             detail="evidence not found",
         )
+    
+    # The clip is already in S3, even if its local files have been cleaned up.
+    if record["cloud_status"] == "sent":
+        return {
+            "event_id": record["event_id"],
+            "status": record["creation_status"],
+            "evidence": record,
+        }
 
     # Convert stored inputs into the request model
     # Pydantic parses the saved timestamp strings as datetimes

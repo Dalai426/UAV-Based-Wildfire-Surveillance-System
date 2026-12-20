@@ -1,6 +1,8 @@
 import json
 from datetime import datetime, timedelta
 
+import asyncio
+from unittest.mock import AsyncMock
 import pytest
 
 from app import main
@@ -105,3 +107,38 @@ def test_stored_event_payload(client):
         payload["detection_time"].replace("Z", "+00:00")
     ) == T0
     assert payload["confidence_percent"] == 90.0
+
+def test_startup_resumes_pending_evidence(client, monkeypatch):
+    # Use the existing fixture to get a valid event payload and evidence ID.
+    event = post(client, T0).json()
+    saved_event = client.saved[0]
+
+    pending_row = {
+        "evidence_id": event["evidence_id"],
+        "event_id": event["event_id"],
+        "drone_id": main.DRONE_ID,
+        "stream_key": main.STREAM_KEY,
+        "requested_start": (T0 - timedelta(seconds=5)).isoformat(),
+        "requested_end": (T0 + timedelta(seconds=5)).isoformat(),
+        "cloud_payload_json": saved_event["cloud_payload_json"],
+    }
+
+    # Simulate what Core finds in SQLite after a restart.
+    monkeypatch.setattr(main, "run_evidence_cleanup", AsyncMock())
+    monkeypatch.setattr(main, "init_db", lambda: None)
+    monkeypatch.setattr(main, "initialise_sentinel_database", lambda: None)
+    monkeypatch.setattr(main, "list_pending_evidence", lambda: [pending_row])
+
+    fetch = AsyncMock()
+    monkeypatch.setattr(main, "fetch_evidence_later", fetch)
+
+    async def run_startup():
+        await main.startup()
+        await asyncio.gather(*main.evidence_recovery_tasks)
+
+    asyncio.run(run_startup())
+
+    fetch.assert_awaited_once()
+    request, detection_time = fetch.await_args.args
+    assert request.evidence_id == event["evidence_id"]
+    assert detection_time == T0
