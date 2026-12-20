@@ -38,12 +38,3 @@ def verify_certificate_signature(cert, ca_cert):
     if now > cert.not_valid_after_utc:
         raise ValueError("Certificate has expired")
 
-
-def verify_certificate(cert_pem: bytes, ca_cert):
-    cert = load_certificate(cert_pem)
-    verify_certificate_signature(cert, ca_cert)
-    public_key = cert.public_key()
-    if not isinstance(public_key, rsa.RSAPublicKey):
-        raise ValueError("The certificate must contain an RSA public key")
-
-    return cert, public_key

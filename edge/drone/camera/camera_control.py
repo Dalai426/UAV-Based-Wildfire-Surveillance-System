@@ -1,11 +1,16 @@
 from pymavlink import mavutil
 import time
+import json
 import os
 import signal
 import subprocess
 import sys
 
 CONNECTION = "tcp:sitl:5763"
+
+# The MediaMTX publish credential, written by fly_mission.py in the sitl container
+# after the SENTINEL handshake; a read-only folder in memory here (see compose.yml)
+MEDIA_CREDENTIAL_PATH = "/media-credential/credential.json"
 
 
 def connect():
@@ -23,9 +28,21 @@ def connect():
 
 
 def start_stream():
-    """Start stream_video.sh with the arguments from compose.yml."""
+    """
+    Start stream_video.sh with the arguments from compose.yml
+
+    Returns None without starting if there is no credential yet (no SENTINEL session)
+    """
+    try:
+        with open(MEDIA_CREDENTIAL_PATH) as file:
+            media = json.load(file)
+    except (OSError, ValueError):
+        print("camera: no MediaMTX credential yet, not streaming", flush=True)
+        return None
+    # Passed as environment variables, not arguments: arguments are visible to every process (ps)
+    env = {**os.environ, "DRONE_ID": media["drone_id"], "MEDIA_CREDENTIAL": media["credential"]}
     stream = subprocess.Popen(
-        ["stream_video.sh", *sys.argv[1:]], start_new_session=True
+        ["stream_video.sh", *sys.argv[1:]], start_new_session=True, env=env
     )
     print("camera: video stream has started", flush=True)
     return stream
@@ -86,7 +103,8 @@ def main():
         else:
             if stream is None:
                 stream = start_stream()
-            if stream.poll() is not None and stream.poll() != 0:
+            # still None: no credential yet, try again on the next heartbeat
+            if stream is not None and stream.poll() is not None and stream.poll() != 0:
                 time.sleep(2)
                 stream = start_stream()
 

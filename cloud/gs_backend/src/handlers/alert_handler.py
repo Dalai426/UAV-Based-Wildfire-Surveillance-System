@@ -12,9 +12,10 @@ sns = boto3.client("sns")
 
 async def handle_alert(data) -> dict:
     logger.info("Request Body: %s", data.get("body"))
-    body = data.get("body") or "{}"
-    event_json = json.loads(body)
-    event = DetectionEvent.model_validate(event_json)
+    body = data.get("body") or {}
+    if isinstance(body, str):
+        body = json.loads(body)
+    event = DetectionEvent.model_validate(body)
     row = await insertEvent(event)
     await notifyUsers(event)
     return {

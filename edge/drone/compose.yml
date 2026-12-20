@@ -26,6 +26,8 @@ services:
     volumes:
       # Certificates stay out of the image, read-only
       - ./certs:/certs:ro
+      # Hands the MediaMTX publish credential to the camera (written by fly_mission.py)
+      - media-credential:/media-credential
 
     networks:
       - drone-net
@@ -57,6 +59,9 @@ services:
       - ./videos:/videos:ro
       # CA certificate to verify the media server's RTSPS certificate, read-only
       - ./certs/ca_certificate.pem:/certs/ca_certificate.pem:ro
+      # MediaMTX publish credential from sitl, read-only
+      # Both containers run as uid 1000, so only :ro stops the camera from writing here
+      - media-credential:/media-credential:ro
 
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -74,3 +79,12 @@ networks:
     ipam:
       config:
         - subnet: 172.30.0.0/24
+
+volumes:
+  # The MediaMTX publish credential, in memory only: never written to disk, gone when the drone stops
+  # uid 1000 is the user in both containers, mode 0700 hides it from everyone else
+  media-credential:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "uid=1000,gid=1000,mode=0700,size=64k"

@@ -1,7 +1,6 @@
 import asyncio
 import os
 import uuid
-from datetime import datetime, timezone
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -14,9 +13,7 @@ from fastapi.exception_handlers import (
 
 from pydantic import ValidationError
 import base64
-import binascii
-from cryptography import x509
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 import ipaddress
 import sqlite3
 
@@ -52,8 +49,14 @@ from app.auth.handshake import (
     create_handshake,
     complete_handshake,
 )
-from app.auth.authorize import authorize_session
-from app.auth.db import initialise_sentinel_database, revoke_flight_session, get_active_flight
+from app.auth.authorize import authorize_session, authorize_media_publish
+from app.auth.db import (
+    initialise_sentinel_database,
+    revoke_flight_session,
+    get_active_flight,
+    expire_old_sessions,
+    session_key_is_active,
+)
 from app.telemetry import STALE_AFTER_S, TelemetryState, run_telemetry_forever
 from shared_logger.logger import setup_logger
 import logging
@@ -74,9 +77,6 @@ app = FastAPI(
 DRONE_ID = os.environ["DRONE_ID"]
 STREAM_KEY = os.environ["STREAM_KEY"]
 
-# Maximum requested interval for event evidence, in seconds
-MAX_EVENT_EVIDENCE_SECONDS = 20
-
 # Seconds of footage before and after the detection time X:
 # the clip is [X - CLIP_PADDING_S, X + CLIP_PADDING_S]
 CLIP_PADDING_S = 5
@@ -96,27 +96,12 @@ EVIDENCE_CLEANUP_INTERVAL_S = 5 * 60
 RECORDING_RETENTION = timedelta(
     seconds=int(os.environ["RECORDING_RETENTION"].removesuffix("s"))
 )
+# How often the Core checks whether the drone's session has expired
+SESSION_CHECK_INTERVAL_S = 60
 
 # A detection at most this many seconds after the previous one belongs
 # to the same fire (episode) and joins its event instead of creating one
 EPISODE_GAP_S = 5
-
-# Temporary detection values for manual testing
-# TEST_EVENT_VALUES = {
-#     "ground_station_id": "test-ground-station",
-#     "ground_station": {},
-#     "confidence_percent": 95.0,
-#     "status": "detected",
-#     "coordinates": {
-#         "longitude": 9.92,
-#         "latitude": 57.05,
-#     },
-#     "drone": {
-#         "speed": 0.0,
-#         "altitude": 50.0,
-#         "battery_status": "100%",
-#     },
-# }
 
 # Event values that neither the detection nor the telemetry provides yet
 # (the ground station ID will later come from authentication)
@@ -141,6 +126,8 @@ telemetry_task = None
 
 # Keep startup recovery tasks alive until they finish.
 evidence_recovery_tasks: set[asyncio.Task] = set()
+# The task that ends expired sessions, kept so it is not garbage-collected
+session_check_task = None
 
 # The current fire episode: its event and when fire was last seen
 #
@@ -235,10 +222,11 @@ async def start_telemetry_receiver():
     responsive while telemetry keeps arriving.
     """
 
-    global telemetry_task
+    global telemetry_task, session_check_task
 
     # After a Core restart the drone may still be mid-flight with an active session:
     # restore its key, so receive_telemetry signs from the first message
+    # An expired session is not restored: get_active_flight skips it
     session = get_active_flight(DRONE_ID)
     if session is not None:
         telemetry_state.signing_key = session["session_key"]
@@ -246,6 +234,35 @@ async def start_telemetry_receiver():
 
     telemetry_task = asyncio.create_task(run_telemetry_forever(telemetry_state))
     telemetry_task.add_done_callback(_on_telemetry_done)
+
+    session_check_task = asyncio.create_task(expire_sessions_forever())
+
+
+async def end_expired_sessions():
+    """
+    End sessions that were never revoked once they are older than SESSION_MAX_AGE_S
+    """
+    for drone_id in expire_old_sessions():
+        log.warning("session expired", extra={"ctx": {"drone_id": drone_id}})
+
+    # Stop using the key once its session has ended: without a key the Core
+    # ignores all telemetry until the next handshake (see TelemetryState.update)
+    key = telemetry_state.signing_key
+    if key is not None and not session_key_is_active(key):
+        telemetry_state.signing_key = None
+        if telemetry_state.mavsdk is not None:
+            await telemetry_state.mavsdk.disable_signing()
+        log.info("MAVLink signing off, session ended")
+
+
+async def expire_sessions_forever():
+    while True:
+        await asyncio.sleep(SESSION_CHECK_INTERVAL_S)
+        try:
+            await end_expired_sessions()
+        except Exception:
+            # A failed check must not stop later checks
+            log.exception("session expiry check failed")
 
 
 # callback that catches crashes or unexpected exits
@@ -273,6 +290,8 @@ async def shutdown():
 
     if telemetry_task is not None:
         telemetry_task.cancel()
+    if session_check_task is not None:
+        session_check_task.cancel()
 
     tasks = list(evidence_recovery_tasks)
     for task in tasks:
@@ -693,9 +712,6 @@ async def initialise_handshake(request: HandshakeInitRequest):
     try:
         drone_cert_pem = request.drone_certificate.encode("ascii")
 
-        # Validate that the supplied data is a PEM certificate.
-        x509.load_pem_x509_certificate(drone_cert_pem)
-
         response = create_handshake(
             drone_id=request.drone_id,
             nonce_drone=nonce_drone,
@@ -807,9 +823,13 @@ async def missionComplete(request: RevokeRequest):
         ) from exc
 
 
+# Demo only: MEDIAMTX_EXTRA_TRUSTED_IPS=172.20.0.1 in .env lets this computer watch the video (VLC)
+# Docker shows every connection from outside the GS network as its gateway, 172.20.0.1,
+# so this also lets the drone and devices on the same network watch; publishing still needs the credential
+MEDIAMTX_EXTRA_TRUSTED_IPS = os.environ.get("MEDIAMTX_EXTRA_TRUSTED_IPS", "")
 TRUSTED_NETS = [
     ipaddress.ip_network(n.strip())
-    for n in "172.20.0.10,172.20.0.11,172.20.0.12,172.20.0.13".split(",")
+    for n in f"172.20.0.10,172.20.0.11,172.20.0.12,172.20.0.13,{MEDIAMTX_EXTRA_TRUSTED_IPS}".split(",")
     if n.strip()
 ]
 
@@ -822,42 +842,54 @@ def is_trusted_ip(client_ip: str) -> bool:
         return False
 
 
+# What MediaMTX may let each client do
+# Trusted GS containers only read the live video (inference) and fetch recordings (Core)
+# The drone only publishes, and only to the configured stream path
+TRUSTED_ACTIONS = {"read", "playback"}
+
+
 @app.post("/auth/mediamtx")
 async def mediamtx_auth(request: Request):
     client_ip = None
     drone_id = None
+    action = None
+    path = None
     try:
         data = await request.json()
         client_ip = data.get("ip", "")
-        if client_ip and is_trusted_ip(client_ip):
+        action = data.get("action")
+        path = data.get("path")
+        if is_trusted_ip(client_ip):
+            if action not in TRUSTED_ACTIONS:
+                raise ValueError("Action not allowed for trusted services")
             log.info(
                 "MediaMTX trusted service authenticated",
-                extra={"ctx": {"client_ip": client_ip}},
+                extra={"ctx": {"client_ip": client_ip, "action": action}},
             )
             return {"message": f"Trusted service {client_ip}"}
+        if action != "publish" or path != STREAM_KEY:
+            raise ValueError("Drones may only publish to the stream path")
         drone_id = data.get("user")
-        session_key = data.get("password")
-        if not drone_id or not session_key:
+        credential = data.get("password")
+        if not drone_id or not credential:
             raise ValueError("Missing drone credentials")
-        authorize_session(
-            drone_id,
-            session=base64.b64decode(
-                session_key,
-                validate=True,
-            ),
-        )
+        # Credential derived from the session key, never the key itself (see authorize.py)
+        authorize_media_publish(drone_id, credential)
         log.info(
             "MediaMTX drone authenticated",
-            extra={"ctx": {"client_ip": client_ip, "drone_id": drone_id}},
+            extra={"ctx": {"client_ip": client_ip, "drone_id": drone_id, "action": action}},
         )
         return {"message": "Authentication successful"}
     except ValueError as exc:
+        # The credential is never logged
         log.warning(
             "MediaMTX authentication rejected",
             extra={
                 "ctx": {
                     "client_ip": client_ip,
                     "drone_id": drone_id,
+                    "action": action,
+                    "path": path,
                     "error_type": type(exc).__name__,
                 }
             },
@@ -878,7 +910,8 @@ async def mediamtx_auth(request: Request):
 def decode_base64(value: str, field_name: str) -> bytes:
     try:
         return base64.b64decode(value, validate=True)
-    except (ValueError, binascii.Error) as exc:
+    # binascii.Error, raised for invalid Base64, is a ValueError
+    except ValueError as exc:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid Base64 value: {field_name}",

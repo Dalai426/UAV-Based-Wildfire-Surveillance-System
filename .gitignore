@@ -25,3 +25,5 @@ gs_certificates/
 
 __pycache__/
 __pycache__/*
+
+PROJECT_DOCUMENTATION.md

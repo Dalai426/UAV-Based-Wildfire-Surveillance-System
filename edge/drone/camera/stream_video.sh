@@ -9,9 +9,16 @@ set -euo pipefail
 VIDEO="$1"
 BITRATE="$2"
 RTSP_PORT=8322  # MediaMTX's RTSPS port (encrypted RTSP)
-STREAM_URL="rtsps://$GROUND_HOST:$RTSP_PORT/$STREAM_KEY"
+
+# MediaMTX asks the Core whether this drone may publish (user = DRONE_ID, password = MEDIA_CREDENTIAL)
+# Both come from camera_control.py, which reads them from the credential fly_mission.py writes
+# after the SENTINEL handshake; the credential is derived from the session key, never the key itself
+# Inside RTSPS, so they travel encrypted and only to a server with the SENTINEL CA's certificate
+# A UUID and hex, so they need no escaping in the URL
+STREAM_URL="rtsps://$DRONE_ID:$MEDIA_CREDENTIAL@$GROUND_HOST:$RTSP_PORT/$STREAM_KEY"
 
 # Short start message, e.g. "Streaming zenmuse.mp4 at 4M to host.docker.internal:8322/d7f3a91c (MediaMTX, RTSPS)"
+# Never prints STREAM_URL, which contains the credential
 echo "Streaming $(basename "$VIDEO") at $BITRATE to $GROUND_HOST:$RTSP_PORT/$STREAM_KEY (MediaMTX, RTSPS)"
 
 # Turns ffmpeg's progress reports into one short log line each

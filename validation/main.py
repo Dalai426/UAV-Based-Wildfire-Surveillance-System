@@ -5,6 +5,9 @@ import subprocess
 import time
 from pathlib import Path
 
+import re, statistics
+from datetime import datetime, timezone
+
 
 REQUIRED_FIELDS = (
     "scenario_id",
@@ -31,6 +34,60 @@ EVENTS_DATABASE = (
     / "ground-station.db"
 )
 
+FRAME_MS = re.compile(r'"?frame_processing_ms"?\s*[:=]\s*([\d.]+)')
+DECODE_MS = re.compile(r'"?decode_ms"?\s*[:=]\s*([\d.]+)')
+PREDICTION_MS = re.compile(r'"?predict_ms"?\s*[:=]\s*([\d.]+)')
+
+def frame_times_ms(since):
+    """(total_ms, decode_ms, predict_ms) for every 'frame processed' line logged since `since`."""
+    result = subprocess.run(
+        [
+            "docker", "compose", "-f", str(GROUND_STATION_COMPOSE),
+            "logs", "--no-color", "--since", since.isoformat(), "inference-service",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    timings = []
+    for line in result.stdout.splitlines():
+        if "frame processed" not in line:
+            continue
+        m_total = FRAME_MS.search(line)
+        m_decode = DECODE_MS.search(line)
+        m_predict = PREDICTION_MS.search(line)
+        if m_total and m_decode and m_predict:
+            timings.append((
+                float(m_total.group(1)),
+                float(m_decode.group(1)),
+                float(m_predict.group(1)),
+            ))
+    return timings
+
+
+def print_frame_timing(times, warmup=5):
+    times = times[warmup:]
+    if not times:
+        print("  frame timing: no 'frame processed' lines found")
+        return
+
+    totals, decodes, predicts = zip(*times)
+    avg_total = statistics.mean(totals)
+    avg_decode = statistics.mean(decodes)
+    avg_predict = statistics.mean(predicts)
+    print(
+        f"Avg processing time:  "
+        f"total={avg_total:.0f} ms, "
+        f"decode={avg_decode:.0f} ms, "
+        f"predict={avg_predict:.0f} ms"
+    )
+
+    return {
+        "total": avg_total,
+        "decode": avg_decode,
+        "predict": avg_predict
+    }
 
 def wait_for_events_database(timeout=30):
     deadline = time.monotonic() + timeout
@@ -135,6 +192,8 @@ def main():
             print(f"Record {index} is missing fields: {', '.join(missing)}")
             return
 
+    scenario_timings = []
+
     for index, record in enumerate(records):
         video_file = str(record["video_file"])
         source_video_path = VIDEO_DIR / video_file
@@ -158,6 +217,8 @@ def main():
             video_duration = float(duration_result.stdout.strip())
             if video_duration <= 0:
                 raise ValueError("Video duration must be greater than zero.")
+
+            since = datetime.now(timezone.utc)
 
             run_ground_station_command = [
                 "docker", "compose", "-f", str(GROUND_STATION_COMPOSE),
@@ -200,11 +261,14 @@ def main():
                 time.sleep(remaining)
 
 
+
             subprocess.run(
-                ["docker", "compose", "-f", str(DRONE_COMPOSE), "down"],
+                ["docker", "compose", "-f", str(DRONE_COMPOSE), "stop"],
                 check=True,
             )
+            
             time.sleep(10)
+            processing_times = frame_times_ms(since)
         except (
             OSError,
             sqlite3.Error,
@@ -217,6 +281,8 @@ def main():
 
         try:
             print_scenario_events(record, previous_event_ids)
+            avg_timings = print_frame_timing(processing_times)
+            scenario_timings.append(avg_timings)
         except (OSError, sqlite3.Error, json.JSONDecodeError) as error:
             print(f"Could not read scenario events: {error}")
             return
@@ -224,6 +290,23 @@ def main():
         if index < len(records) - 1:
             time.sleep(5.5)
 
+    if scenario_timings:
+        avg_total = statistics.mean(r["total"] for r in scenario_timings)
+        avg_decode = statistics.mean(r["decode"] for r in scenario_timings)
+        avg_predict = statistics.mean(r["predict"] for r in scenario_timings)
+
+        print(
+            f"Overall avg processing time ({len(scenario_timings)} runs): "
+            f"total={avg_total:.0f} ms, "
+            f"decode={avg_decode:.0f} ms, "
+            f"predict={avg_predict:.0f} ms"
+        )
+
+
+        subprocess.run(
+            ["docker", "compose", "-f", str(GROUND_STATION_COMPOSE), "stop"],
+            check=True,
+        )
 
 if __name__ == "__main__":
     main()
