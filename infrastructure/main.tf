@@ -37,20 +37,21 @@ module "database" {
   bastion_security_group_id = module.bastion_ec2.bastion_security_group_id
 }
 
-
-module "monitoring" {
-  source = "./monitoring"
-  // variables
-  project_name               = var.project_name
-  budget_notification_emails = ["Gadalai426@gmail.com"]
-}
-
 module "storage" {
   source = "./s3"
   // variables
   s3_bucket_name          = local.s3_bucket_name
   vpc_id                  = module.network.vpc_id
   private_route_table_ids = module.network.private_route_table_ids
+}
+
+module "monitoring" {
+  source = "./monitoring"
+  // variables
+  project_name               = var.project_name
+  budget_notification_emails = ["Gadalai426@gmail.com"]
+  sys_op_log_bucket_id       = module.storage.sys_op_bucket_id
+  sys_op_log_bucket_arn      = module.storage.sys_op_bucket_arn
 }
 
 module "sns" {

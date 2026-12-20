@@ -12,6 +12,10 @@ Thumbs.db
 *.code-workspace
 
 gs_certificates/
+!tests/test_assets/cloud_invalid_certs/
+!tests/test_assets/cloud_invalid_certs/*.crt
+!tests/test_assets/cloud_invalid_certs/*.key
+
 .idea/
 *.iws
 *.iml

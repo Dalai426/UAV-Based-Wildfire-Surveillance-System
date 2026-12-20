@@ -60,3 +60,34 @@ resource "aws_vpc_endpoint" "s3_gateway" {
   vpc_endpoint_type = "Gateway"
   route_table_ids   = var.private_route_table_ids
 }
+
+// bucket for system operation logs
+resource "aws_s3_bucket" "system_operation_logs" {
+  bucket = "drone-surveillance-system-operation-logs"
+}
+
+resource "aws_s3_bucket_public_access_block" "system_operation_logs" {
+  bucket                  = aws_s3_bucket.system_operation_logs.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_ownership_controls" "system_operation_logs" {
+  bucket = aws_s3_bucket.system_operation_logs.id
+
+  rule {
+    object_ownership = "BucketOwnerEnforced"
+  }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "system_operation_logs" {
+  bucket = aws_s3_bucket.system_operation_logs.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
