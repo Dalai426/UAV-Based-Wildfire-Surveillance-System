@@ -1,0 +1,2 @@
+# Send position at 10 Hz on the MAVProxy channel from startup.
+MAV2_POSITION 10
