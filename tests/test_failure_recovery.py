@@ -2,21 +2,25 @@ import json
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
+import re
 
 import pytest
 import requests
+from contextlib import ExitStack
 
 from shared import (
     CORE,
     DRONE_DIR,
     GS_DIR,
     EVIDENCE_DIR,
+    STREAM_KEY,
     compose,
     post_detection,
-    wait_for_cloud_upload,
+    wait_for_cloud_uploads,
     wait_for_evidence,
     wait_for_link_status,
     all_events,
+    event_delivery_for_event,
     evidence_for_event,
     recorded_spans,
     service_logs_since,
@@ -38,10 +42,15 @@ def test_local_events_are_sent_to_cloud(flying_drone):
     assert event["new_event"] is True
     assert event["telemetry_distance_s"] < 2
 
-    evidence = wait_for_evidence(event["event_id"])
-    compose(GS_DIR, "up", "-d", "cloud-sync")
-    uploaded_evidence = wait_for_cloud_upload(event["event_id"])
+    event_id = event["event_id"]
+    evidence = wait_for_evidence(event_id)
     assert evidence["creation_status"] == "ready"
+    assert evidence["cloud_status"] == "pending"
+    assert event_delivery_for_event(event_id)["cloud_status"] == "pending"
+
+    compose(GS_DIR, "up", "-d", "cloud-sync")
+    uploaded_event, uploaded_evidence = wait_for_cloud_uploads(event_id)
+    assert uploaded_event["cloud_status"] == "sent"
     assert uploaded_evidence["cloud_status"] == "sent"
     assert uploaded_evidence["cloud_last_error"] is None
 
@@ -153,40 +162,61 @@ def test_evidence_recovers_after_mediamtx_restart(flying_drone):
 
 
 def test_reconnection_to_core_after_drone_disconnection(flying_drone):
-    """Signed telemetry resumes after the drone's network link is restored."""
-    sitl_id = subprocess.run(
-        ["docker", "compose", "ps", "-q", "sitl"],
-        cwd=DRONE_DIR,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-    assert sitl_id, "Could not find SITL container ID"
-    networks = json.loads(
-        subprocess.run(
-            [
-                "docker", "inspect", "-f",
-                "{{json .NetworkSettings.Networks}}", sitl_id,
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-    )
-    drone_network = next(iter(networks))
+    """Telemetry and video resume after the drone network is restored."""
+
+    def docker(*args):
+        return subprocess.check_output(
+            ["docker", *args], cwd=DRONE_DIR, text=True
+        ).strip()
+
+    def wait_for(check, message):
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if check():
+                return
+            time.sleep(1)
+        pytest.fail(message)
+
+    # Identify the drone's active video session before the outage.
     wait_for_link_status("OK")
-    subprocess.run(
-        ["docker", "network", "disconnect", drone_network, sitl_id],
-        check=True,
+    camera = docker("compose", "ps", "-q", "camera")
+    sitl = docker("compose", "ps", "-q", "sitl")
+    started = docker("inspect", "-f", "{{.State.StartedAt}}", camera)
+    logs = service_logs_since(datetime.fromisoformat(started.replace("Z", "+00:00")), "media-server")
+    sessions = re.findall(
+        rf"\[RTSPS\] \[session ([^\]]+)\] is publishing to path '{re.escape(STREAM_KEY)}'",
+        logs,
     )
-    try:
-        wait_for_link_status("STALE", timeout_s=30)
-    finally:
-        subprocess.run(
-            ["docker", "network", "connect", drone_network, sitl_id, "--alias", "sitl"],
-            check=True,
-        )
-    wait_for_link_status("OK", timeout_s=30)
+    assert sessions, "Drone was not publishing video before the outage"
+    closed = f"[RTSPS] [session {sessions[-1]}] destroyed"
+    assert closed not in logs, "Video session had already closed"
+
+    # Disconnect both containers and restore them even if a check fails.
+    outage = datetime.now(timezone.utc)
+    with ExitStack() as restore:
+        for service, container in (("camera", camera), ("sitl", sitl)):
+            networks = json.loads(docker("inspect", "-f", "{{json .NetworkSettings.Networks}}", container))
+            network, endpoint = next(iter(networks.items()))
+            docker("network", "disconnect", network, container)
+            restore.callback(docker, "network", "connect", "--alias", service,
+                             "--ip", endpoint["IPAddress"], network, container)
+
+        wait_for_link_status("STALE")
+        wait_for(lambda: closed in service_logs_since(outage, "media-server"),
+                 "Drone video session did not close during the outage")
+        reconnected = datetime.now(timezone.utc)
+
+    # Both channels must produce fresh data after reconnection.
+    wait_for_link_status("OK")
     telemetry = requests.get(f"{CORE}/telemetry/latest", timeout=5).json()
-    assert telemetry["drone_id"] == "550e8400-e29b-41d4-a716-446655440000"
-    assert telemetry["link_status"] == "OK"
+    assert datetime.fromisoformat(telemetry["last_position_utc"]) >= reconnected
+
+    def new_recording():
+        return any(
+            datetime.fromisoformat(span["start"].replace("Z", "+00:00")) >= reconnected
+            and span["duration"] > 0
+            for span in recorded_spans()
+        )
+
+    wait_for(new_recording, "No new video was recorded after reconnection")
+
