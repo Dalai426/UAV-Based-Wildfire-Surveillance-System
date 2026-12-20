@@ -3,9 +3,9 @@ import sys
 from pathlib import Path
 
 # solves module problem, cannot import from inference service folder
-TESTS_DIR = Path(__file__).resolve().parent        
-SERVICE_DIR = TESTS_DIR.parent                     
-GS_DIR = SERVICE_DIR.parent                        
+TESTS_DIR = Path(__file__).resolve().parent
+SERVICE_DIR = TESTS_DIR.parent
+GS_DIR = SERVICE_DIR.parent
 
 sys.path.insert(0, str(SERVICE_DIR))               # finds inference.py & main.py
 sys.path.insert(1, str(GS_DIR))                    # finds shared_logger/
@@ -45,7 +45,7 @@ def test_inference_preprocessing():
     assert pred is not None
     assert 0.0 <= pred <= 1.0
 
-SCRIPT_PATH = SERVICE_DIR / "main.py"
+MAIN_PATH = SERVICE_DIR / "main.py"
 
 class _StopTest(BaseException):
     pass
@@ -65,7 +65,7 @@ def _run_window(monkeypatch, probs, fail_after_step=None):
             return True
 
         def get(self, prop):
-            return 30.0  # 30 // 5 == 6
+            return 30.0
 
         def grab(self):
             nonlocal failed_once
@@ -116,7 +116,7 @@ def _run_window(monkeypatch, probs, fail_after_step=None):
     )
 
     with pytest.raises(_StopTest):
-        runpy.run_path(str(SCRIPT_PATH))
+        runpy.run_path(str(MAIN_PATH))
 
     return sent_events
 
