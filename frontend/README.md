@@ -1,35 +1,33 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Wildfire Monitor dashboard
 
-## Getting Started
+Wildfire Monitor is the Next.js dashboard for reviewing detections from the wildfire surveillance system. Operators sign in with Amazon Cognito to see incident locations, watch available evidence clips, and verify or close incidents.
 
-First, run the development server:
+## Run locally
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+You’ll need Node.js 20.9 or later, npm, a deployed dashboard API, and a user account in the project’s Cognito user pool.
+
+Create `frontend/.env.local` with the values for your deployment. Use the `DashboardBackendUrl` output from the [dashboard backend stack](../cloud/dashboard_backend/template.yaml) for the API URL, including its `/prod` stage. The other two values come from the Cognito user pool and its app client.
+
+```dotenv
+NEXT_PUBLIC_API_URL=https://<api-id>.execute-api.<region>.amazonaws.com/prod
+NEXT_PUBLIC_COGNITO_USER_POOL_ID=<user-pool-id>
+NEXT_PUBLIC_COGNITO_USER_POOL_CLIENT_ID=<app-client-id>
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+From the repository root, run:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+cd frontend
+npm ci
+npm run dev
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Open [the local dashboard](http://localhost:3000) and sign in with your email and password. If prompted on first sign-in, choose a new password. From **Active detections**, select **Open details** to review an incident’s confidence, coordinates, and available footage.
 
 ## Temporary deployment on EC2
+
+The team used these commands to update the dashboard during the temporary EC2 deployment.
+
 ```bash
 ssh -i ~/.ssh/aws-bastion ec2-user@13.49.70.106
 cd ~/UAV-Based-Wildfire-Surveillance-System/frontend
