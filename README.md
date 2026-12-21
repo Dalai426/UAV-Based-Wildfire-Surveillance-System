@@ -4,6 +4,8 @@ A distributed UAV-based wildfire surveillance prototype developed by **Group 1 C
 
 Detailed setup and usage instructions are available in the `README.md` files inside each component folder.
 
+[End-to-End Prototype Demo Video](https://aaudk-my.sharepoint.com/:v:/g/personal/dc62ij_student_aau_dk/IQAFHw7TyH9aR6u-oPFtcEViAb30iK8e7f1NmiHqlotGVYA?nav=eyJyZWZlcnJhbEluZm8iOnsicmVmZXJyYWxBcHAiOiJTdHJlYW1XZWJBcHAiLCJyZWZlcnJhbFZpZXciOiJTaGFyZURpYWxvZy1MaW5rIiwicmVmZXJyYWxBcHBQbGF0Zm9ybSI6IldlYiIsInJlZmVycmFsTW9kZSI6InZpZXcifX0%3D&e=sa0yB6)
+
 ## Repository Structure
 
 ```text
@@ -16,6 +18,73 @@ Detailed setup and usage instructions are available in the `README.md` files ins
 ├── validation/             # End-to-end validation scenario runner
 └── pytest.ini              # Shared pytest configuration
 ```
+
+## System Overview
+
+### End-to-End Workflow
+This activity diagram illustrates the complete surveillance flow from video and telemetry capture on the drone to event storage, email alerting, and operator review in the dashboard.
+
+![End-to-end wildfire detection workflow](diagrams/activity_diagram_full.drawio.png)
+
+<details>
+<summary><strong>Detailed Architecture Diagrams (Ground Station &amp; AWS Cloud)</strong></summary>
+
+### Ground Station Architecture
+This container diagram shows the Docker services running on the edge ground station—video ingest and recording (MediaMTX), MobileNetV2 inference, telemetry and event management (`ground-station-core`), the authentication gateway (Nginx), local SQLite/file storage, and cloud synchronization—along with the protocols linking the drone to the cloud backend.
+
+![Ground station C4 container diagram](diagrams/c4_container_diagram_http.drawio.png)
+
+### Cloud Architecture
+This diagram outlines the AWS cloud deployment, including mutual-TLS authentication for ground stations (IoT Core and STS), API Gateways and Lambda functions in private VPC subnets, Amazon RDS (PostgreSQL), encrypted S3 evidence storage, SNS email notifications, Cognito user authentication, and CloudWatch logging.
+
+![AWS cloud architecture diagram](diagrams/cloud.drawio.png)
+
+</details>
+
+## Getting Started
+
+Set up and start the components in this order (see each folder's `README.md` for required `.env` files, certificates, and prerequisites):
+
+1. **AWS infrastructure:** `cd infrastructure && terraform init && terraform apply`
+2. **Cloud backends:** deploy `cloud/gs_backend/` and `cloud/dashboard_backend/` with AWS SAM (`sam build && sam deploy`)
+3. **Web dashboard:** `cd frontend && npm install && npm run dev` (or deploy via AWS Amplify)
+4. **Ground station:** `cd edge/ground-station && docker compose up -d`
+5. **Simulated drone:** `cd edge/drone && docker compose up -d`
+
+## Testing & Validation
+
+```bash
+# Unit tests
+pytest edge/ground-station/ground-station-core/tests
+pytest edge/ground-station/inference-service/tests
+
+# Cross-component tests (integration, security, failure/recovery, system)
+# Requires the relevant services/configuration to be running (see READMEs)
+pytest tests/
+
+# End-to-end validation scenario runner (replays manifest clips through SITL + GS, requires clips)
+python3 validation/main.py
+
+```
+
+---
+
+## Summary of Results
+
+All system benchmarks were executed on a laptop with an **Intel Core i7-13620H**, **16 GB RAM**, and **integrated graphics** (Docker 29.10.2 with 16 CPUs and ~3.9 GB RAM allocated; `1280×720` validation clips).
+
+| Area | Result |
+| :--- | :--- |
+| **Classifier (frame-level, 390 images)** | **95.6%** accuracy · **99.6%** recall (262/263) · **12.6%** false-positive rate (16/127) |
+| **Validation scenarios (4 clips)** | **4 / 4** matched expected outcome (0 alerts without fire; 1 alert + email per fire/smoke clip) |
+| **End-to-end alert latency (9 runs)** | **1–3 s** from detection confirmation to email receipt (**median 2 s**, stable connectivity) |
+| **Frame processing time (in Docker, 5 FPS)** | **30.8 ms** avg (`30.0 ms` predict, `0.78 ms` decode) vs. `200 ms` budget |
+| **Standalone inference benchmark** | **37.00 FPS** avg (`27.03 ms`/frame) |
+| **Event creation delay (steady state)** | **0.81 s** avg (range `0.64–0.87 s`, Scenario 4) |
+| **Peak ground-station resources** | `inference-service`: **112.7%** CPU, **359.4 MiB** RAM · all other services: **≤ 14.0%** CPU, **≤ 53.7 MiB** RAM |
+| **Cloud outage buffering & sync** | **100 / 100** events and clips delivered (60 created offline) · **0** lost · **0** duplicated |
+| **Cloud concurrency (`db.t3.micro`)** | **0%** failures at 40 clients · **39–53%** failures at 80–160 clients (DB connection limit) |
+| **Requirements & security tests** | **19 / 25** Must/Should passed · **5** partial · **1** unverified (Req. 1) · **28 / 28** security tests passed |
 
 ## Folder Overview
 
