@@ -6,6 +6,8 @@ Detailed setup and usage instructions are available in the `README.md` files ins
 
 [End-to-End Prototype Demo Video](https://aaudk-my.sharepoint.com/:v:/g/personal/dc62ij_student_aau_dk/IQAFHw7TyH9aR6u-oPFtcEViAb30iK8e7f1NmiHqlotGVYA?nav=eyJyZWZlcnJhbEluZm8iOnsicmVmZXJyYWxBcHAiOiJTdHJlYW1XZWJBcHAiLCJyZWZlcnJhbFZpZXciOiJTaGFyZURpYWxvZy1MaW5rIiwicmVmZXJyYWxBcHBQbGF0Zm9ybSI6IldlYiIsInJlZmVycmFsTW9kZSI6InZpZXcifX0%3D&e=sa0yB6)
 
+[Live wildfire dashboard](https://wildfire-dashboard.amplify.app/detections) (sign-in required)
+
 ## Repository Structure
 
 ```text
