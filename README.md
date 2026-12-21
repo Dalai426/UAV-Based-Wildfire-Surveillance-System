@@ -80,7 +80,7 @@ All system benchmarks were executed on a laptop with an **Intel Core i7-13620H**
 | **End-to-end alert latency (9 runs)** | **1–3 s** from detection confirmation to email receipt (**median 2 s**, stable connectivity) |
 | **Frame processing time (in Docker, 5 FPS)** | **30.8 ms** avg (`30.0 ms` predict, `0.78 ms` decode) vs. `200 ms` budget |
 | **Standalone inference benchmark** | **37.00 FPS** avg (`27.03 ms`/frame) |
-| **Event creation delay (steady state)** | **0.81 s** avg (range `0.64–0.87 s`, Scenario 4) |
+| **Event creation delay** | **0.44 s** avg (`0.43–0.47 s`, Scenarios 2–3) · **0.87 s** avg (`0.87–0.88 s`, Scenario 4) |
 | **Peak ground-station resources** | `inference-service`: **112.7%** CPU, **359.4 MiB** RAM · all other services: **≤ 14.0%** CPU, **≤ 53.7 MiB** RAM |
 | **Cloud outage buffering & sync** | **100 / 100** events and clips delivered (60 created offline) · **0** lost · **0** duplicated |
 | **Cloud concurrency (`db.t3.micro`)** | **0%** failures at 40 clients · **39–53%** failures at 80–160 clients (DB connection limit) |
