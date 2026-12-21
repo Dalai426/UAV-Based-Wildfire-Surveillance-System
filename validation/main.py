@@ -25,7 +25,7 @@ MANIFEST_PATH = VALIDATION_DIR / "validation_manifest.json"
 VIDEO_DIR = REPO_DIR / "edge" / "drone" / "videos"
 DRONE_COMPOSE = REPO_DIR / "edge" / "drone" / "compose.yml"
 GROUND_STATION_COMPOSE = REPO_DIR / "edge" / "ground-station" / "compose.yml"
-VIDEO_START_PADDING_SEC = 5
+VIDEO_START_PADDING_SEC = 10
 EVENTS_DATABASE = (
     REPO_DIR
     / "edge"
