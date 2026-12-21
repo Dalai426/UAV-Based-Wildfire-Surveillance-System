@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta
 
 import pytest
@@ -11,6 +12,18 @@ pytestmark = [
     pytest.mark.acceptance,
     pytest.mark.black_box,
 ]
+
+
+def confirmation_time_for_event(inference_logs, detection_time):
+    for line in inference_logs.splitlines():
+        if '"fire detected"' not in line:
+            continue
+        # Docker Compose can prepend the container name to the JSON log entry.
+        entry = json.loads(line.split("|", 1)[-1].strip())
+        frame_time = datetime.fromisoformat(entry["detection_time"].replace("Z", "+00:00"))
+        if frame_time == detection_time:
+            return entry["timestamp"]
+    raise AssertionError(f"No fire confirmation logged for detection at {detection_time}")
 
 
 @pytest.mark.parametrize("clip,duration,expected,fire_at", SCENARIOS)
@@ -39,6 +52,8 @@ def test_scenario_matches_acceptance_expectations(clip, duration, expected, fire
         detection_time = datetime.fromisoformat(
             event["detection_time"].replace("Z", "+00:00")
         )
+        confirmed_at = confirmation_time_for_event(inference_logs, detection_time)
+        print(f"Alert timing: clip={clip}.mp4 event_id={event_id} confirmed_at={confirmed_at}")
         assert start <= detection_time <= start + timedelta(seconds=duration + 5)
         if fire_at is not None:
             assert detection_time >= start + timedelta(seconds=fire_at - 1), (

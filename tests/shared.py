@@ -23,6 +23,7 @@ EVIDENCE_DIR = GS_DIR / "data/evidence"
 NEUTRAL_CLIP = "karkkila_44.mp4"
 SCENARIOS = [
     ("heinola_104", 30, 1, 0),
+    ("heinola_53", 30, 1, 0),
     ("flame", 30, 1, 12),
 ]
 
