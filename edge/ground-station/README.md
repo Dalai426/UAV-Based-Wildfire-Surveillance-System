@@ -308,6 +308,8 @@ ground-station/
 
 ## Running
 
+Copy [`.env.example`](.env.example) to `.env` in this folder. The local pipeline uses the defaults. Fill in the AWS settings if you also run Cloud Sync and CloudWatch.
+
 Create the local data directories:
 
 ```bash

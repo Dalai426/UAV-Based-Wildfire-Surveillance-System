@@ -177,7 +177,7 @@ Run all commands from the drone folder. From the repository root:
 cd edge/drone
 ```
 
-Create a `.env` file in this folder with the settings listed under Development Configuration, and put the video (`zenmuse.mp4`) into the `videos/` folder.
+Copy [`.env.example`](.env.example) to `.env` in this folder. Put your clip in `videos/` and set `VIDEO_FILE` to its filename (default `zenmuse.mp4`).
 
 Add the drone's certificates (ask Dalai for these files). Without them the handshake fails and the drone does not fly:
 

@@ -6,13 +6,7 @@ Wildfire Monitor is the Next.js dashboard for reviewing detections from the wild
 
 You’ll need Node.js 20.9 or later, npm, a deployed dashboard API, and a user account in the project’s Cognito user pool.
 
-Create `frontend/.env.local` with the values for your deployment. Use the `DashboardBackendUrl` output from the [dashboard backend stack](../cloud/dashboard_backend/template.yaml) for the API URL, including its `/prod` stage. The other two values come from the Cognito user pool and its app client.
-
-```dotenv
-NEXT_PUBLIC_API_URL=https://<api-id>.execute-api.<region>.amazonaws.com/prod
-NEXT_PUBLIC_COGNITO_USER_POOL_ID=<user-pool-id>
-NEXT_PUBLIC_COGNITO_USER_POOL_CLIENT_ID=<app-client-id>
-```
+Copy [`.env.example`](.env.example) to `frontend/.env.local` and replace the placeholders. Use the `DashboardBackendUrl` output from the [dashboard backend stack](../cloud/dashboard_backend/template.yaml) for the API URL, including its `/prod` stage. The other two values come from the Cognito user pool and its app client.
 
 From the repository root, run:
 
