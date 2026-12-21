@@ -84,7 +84,6 @@ All system benchmarks were executed on a laptop with an **Intel Core i7-13620H**
 | **Peak ground-station resources** | `inference-service`: **112.7%** CPU, **359.4 MiB** RAM · all other services: **≤ 14.0%** CPU, **≤ 53.7 MiB** RAM |
 | **Cloud outage buffering & sync** | **100 / 100** events and clips delivered (60 created offline) · **0** lost · **0** duplicated |
 | **Cloud concurrency (`db.t3.micro`)** | **0%** failures at 40 clients · **39–53%** failures at 80–160 clients (DB connection limit) |
-| **Requirements & security tests** | **19 / 25** Must/Should passed · **5** partial · **1** unverified (Req. 1) · **28 / 28** security tests passed |
 
 ## Folder Overview
 
